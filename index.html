@@ -1,0 +1,3320 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Iowa 511 — Statewide Traffic Camera Operations</title>
+  <!-- UI libraries: Tailwind for layout, Lucide for icons, hls.js for .m3u8 DOT streams -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    /* Base dark theme & custom scrollbars */
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #090d16;
+      color: #e2e8f0;
+    }
+    .font-mono-code {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    }
+    /* Standard dark card containers */
+    .ops-panel {
+      background-color: #111827;
+      border: 1px solid #1e293b;
+    }
+    .ops-panel-interactive {
+      background-color: #111827;
+      border: 1px solid #1e293b;
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }
+    .ops-panel-interactive:hover {
+      background-color: #151e30;
+      border-color: #334155;
+    }
+    /* Status & recording indicator animations */
+    .live-dot {
+      animation: pulseDot 1.8s ease-in-out infinite;
+    }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+    .rec-dot {
+      animation: recBlink 1s steps(2, start) infinite;
+    }
+    @keyframes recBlink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.15; }
+    }
+    /* Drag-and-drop highlight states for video wall tiles */
+    .wall-tile.drag-over {
+      border-color: #3b82f6 !important;
+      box-shadow: inset 0 0 0 2px rgba(59, 130, 246, 0.5);
+    }
+    .wall-tile.is-dragging {
+      opacity: 0.45;
+    }
+    .custom-scroll::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .custom-scroll::-webkit-scrollbar-track {
+      background: #090d16;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb {
+      background: #1e293b;
+      border-radius: 3px;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb:hover {
+      background: #334155;
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-blue-500/30">
+  <div class="w-full max-w-[1920px] mx-auto px-3 sm:px-5 py-3.5 space-y-4">
+
+    <!-- Header bar: title, live clock, Camera Wall switcher, and manual feed scan -->
+    <header class="ops-panel rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="h-9 w-9 rounded-lg bg-blue-600/15 border border-blue-500/30 flex items-center justify-center text-blue-400 shrink-0">
+          <i data-lucide="cctv" class="w-5 h-5"></i>
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <h1 class="text-sm sm:text-base font-bold tracking-tight text-white">Iowa DOT 511 Camera Operations</h1>
+            <span id="telemetrySourceBadge" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono-code bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 live-dot"></span>
+              ArcGIS Live
+            </span>
+          </div>
+          <p class="text-xs text-slate-400 truncate">Statewide CCTV, RWIS &amp; Wrong-Way Detection Health</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="hidden md:flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs font-mono-code text-slate-300 tabular-nums">
+          <i data-lucide="clock" class="w-3.5 h-3.5 text-slate-500"></i>
+          <span id="clockDisplay">--:--:-- CT</span>
+        </div>
+
+        <span id="lastScanLabel" class="text-xs text-slate-400 px-1.5">Ready</span>
+
+        <button id="openWallViewBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 transition">
+          <i data-lucide="layout-grid" class="w-3.5 h-3.5 text-blue-400"></i>
+          <span>Camera Wall</span>
+        </button>
+
+        <button id="probeAllBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition">
+          <i id="probeAllIcon" data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+          <span id="probeBtnText">Scan Feeds</span>
+        </button>
+
+        <a href="https://www.511ia.org/list/cameras" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition">
+          <span>511ia.org</span>
+          <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+        </a>
+      </div>
+    </header>
+
+    <!-- Progress bar shown while probing all camera snapshots/streams -->
+    <div id="probeProgressWrap" class="hidden ops-panel rounded-lg px-3.5 py-2 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2 text-xs text-blue-300 font-medium">
+        <i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i>
+        <span id="probeProgressText">Probing Iowa DOT camera snapshots…</span>
+      </div>
+      <div class="w-44 h-1.5 bg-slate-950 rounded-full overflow-hidden">
+        <div id="probeProgressBar" class="h-full bg-blue-500 transition-all duration-150" style="width: 0%"></div>
+      </div>
+    </div>
+
+    <!-- Top KPI strip: clickable totals that open the filtered detail lists -->
+    <section aria-label="Statewide Camera Summary" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div id="kpiTotalCard" role="button" tabindex="0" class="ops-panel-interactive cursor-pointer rounded-xl p-3.5 flex items-center justify-between gap-3">
+        <div>
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Total Monitored</div>
+          <div id="kpiTotal" class="text-2xl font-bold font-mono-code text-white tabular-nums mt-0.5">--</div>
+          <div id="kpiTotalSub" class="text-[11px] text-slate-500 mt-0.5">All statewide sites</div>
+        </div>
+        <div class="h-10 w-10 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-blue-400 shrink-0">
+          <i data-lucide="camera" class="w-5 h-5"></i>
+        </div>
+      </div>
+
+      <div id="kpiOnlineCard" role="button" tabindex="0" class="ops-panel-interactive cursor-pointer rounded-xl p-3.5 flex items-center justify-between gap-3">
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Online</span>
+            <span id="kpiUptimeBadge" class="px-1.5 py-0.5 rounded text-[10px] font-mono-code font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 tabular-nums">--%</span>
+          </div>
+          <div id="kpiOnline" class="text-2xl font-bold font-mono-code text-emerald-400 tabular-nums mt-0.5">--</div>
+          <div class="text-[11px] text-slate-500 mt-0.5">Active streams &amp; snapshots</div>
+        </div>
+        <div class="h-10 w-10 rounded-lg bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center text-emerald-400 shrink-0">
+          <i data-lucide="check-circle-2" class="w-5 h-5"></i>
+        </div>
+      </div>
+
+      <div id="kpiOfflineCard" role="button" tabindex="0" class="ops-panel-interactive cursor-pointer rounded-xl p-3.5 flex items-center justify-between gap-3">
+        <div>
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Offline</div>
+          <div id="kpiOffline" class="text-2xl font-bold font-mono-code text-rose-400 tabular-nums mt-0.5">--</div>
+          <div class="text-[11px] text-slate-500 mt-0.5">Non-responding feeds</div>
+        </div>
+        <div class="h-10 w-10 rounded-lg bg-rose-500/10 border border-rose-500/25 flex items-center justify-center text-rose-400 shrink-0">
+          <i data-lucide="video-off" class="w-5 h-5"></i>
+        </div>
+      </div>
+
+      <div id="kpiRwisCard" role="button" tabindex="0" class="ops-panel-interactive cursor-pointer rounded-xl p-3.5 flex items-center justify-between gap-3">
+        <div>
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">RWIS Weather</div>
+          <div id="kpiRwis" class="text-2xl font-bold font-mono-code text-cyan-400 tabular-nums mt-0.5">--</div>
+          <div id="kpiRwisSub" class="text-[11px] text-slate-500 mt-0.5">Roadway weather sensors</div>
+        </div>
+        <div class="h-10 w-10 rounded-lg bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center text-cyan-400 shrink-0">
+          <i data-lucide="cloud-snow" class="w-5 h-5"></i>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main overview page: metro cards, statewide map, stream player, and camera list -->
+    <section id="mainDashboardView" class="space-y-4">
+      <!-- Metro & specialized network health cards (filled by renderMetroCards) -->
+      <div class="space-y-2">
+        <div class="flex items-center justify-between px-0.5">
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+            <i data-lucide="map-pin" class="w-3.5 h-3.5 text-blue-400"></i>
+            <span>Metros &amp; Specialized Networks</span>
+          </h2>
+          <span class="text-[11px] text-slate-500">Select a card to inspect its camera inventory</span>
+        </div>
+
+        <div id="metrosGrid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-2.5"></div>
+      </div>
+
+      <!-- Interactive SVG map of Iowa with pan/zoom and clickable camera markers -->
+      <div class="ops-panel rounded-xl p-3.5 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <i data-lucide="map" class="w-4 h-4 text-blue-400"></i>
+            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-200">Interactive Statewide Camera Map</h2>
+            <span id="mapPlotSummary" class="text-[11px] font-mono-code text-slate-400">-- plotted</span>
+            <span id="mapZoomBadge" class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] font-mono-code text-blue-300">1.0×</span>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 text-[11px]">
+            <div class="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800">
+              <button type="button" data-map-filter="all" class="map-filter-btn px-2 py-0.5 rounded-md font-medium bg-blue-600 text-white">All</button>
+              <button type="button" data-map-filter="online" class="map-filter-btn px-2 py-0.5 rounded-md font-medium text-slate-400 hover:text-white">Online</button>
+              <button type="button" data-map-filter="offline" class="map-filter-btn px-2 py-0.5 rounded-md font-medium text-slate-400 hover:text-white">Offline</button>
+              <button type="button" data-map-filter="rwis" class="map-filter-btn px-2 py-0.5 rounded-md font-medium text-slate-400 hover:text-white">RWIS</button>
+              <button type="button" data-map-filter="wwd" class="map-filter-btn px-2 py-0.5 rounded-md font-medium text-slate-400 hover:text-white">WWD</button>
+            </div>
+
+            <div class="hidden sm:flex items-center gap-3 text-slate-400 pl-1">
+              <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-400"></span>Online</span>
+              <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span>Offline</span>
+              <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-cyan-400"></span>RWIS</span>
+              <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-400"></span>Wrong-Way</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="iowaMapViewport" class="relative w-full h-[270px] sm:h-[320px] rounded-lg bg-slate-950 border border-slate-800 overflow-hidden select-none cursor-grab active:cursor-grabbing touch-none">
+          <svg id="iowaStateMapSvg" viewBox="0 0 920 560" class="w-full h-full block" preserveAspectRatio="xMidYMid meet"></svg>
+
+          <!-- Interactive Zoom & Pan Controls -->
+          <div class="absolute top-2.5 right-2.5 z-10 flex items-center gap-1 bg-slate-900/95 border border-slate-700/80 rounded-lg p-1 shadow-lg">
+            <button id="mapZoomInBtn" type="button" title="Zoom In" class="w-6 h-6 rounded flex items-center justify-center text-slate-200 hover:bg-slate-800 hover:text-white transition">
+              <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+            </button>
+            <button id="mapZoomOutBtn" type="button" title="Zoom Out" class="w-6 h-6 rounded flex items-center justify-center text-slate-200 hover:bg-slate-800 hover:text-white transition">
+              <i data-lucide="minus" class="w-3.5 h-3.5"></i>
+            </button>
+            <button id="mapZoomResetBtn" type="button" title="Reset View" class="px-1.5 h-6 rounded text-[10px] font-mono-code font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition">
+              Reset
+            </button>
+          </div>
+
+          <div class="absolute bottom-2 left-2.5 pointer-events-none text-[10px] font-mono-code text-slate-500">
+            Scroll/pinch to zoom · Drag to pan · Click marker to stream
+          </div>
+
+          <div id="iowaMapTooltip" class="hidden pointer-events-none absolute z-20 max-w-xs rounded-lg bg-slate-900/95 border border-slate-700 px-2.5 py-2 shadow-xl">
+            <div class="flex items-center justify-between gap-2">
+              <span id="mapTooltipTitle" class="text-xs font-semibold text-white truncate"></span>
+              <span id="mapTooltipStatus" class="px-1.5 py-0.2 rounded text-[10px] font-mono-code font-semibold uppercase shrink-0"></span>
+            </div>
+            <div id="mapTooltipMeta" class="text-[11px] font-mono-code text-slate-400 mt-0.5"></div>
+            <div class="text-[10px] text-blue-400 mt-1">Click marker to stream</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom split: 1-up/2x2 stream monitor on the left, filterable camera list on the right -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+
+        <!-- Left column: stream player (supports 1-Up or 2x2 Quad Wall) -->
+        <div class="lg:col-span-7 ops-panel rounded-xl p-3.5 flex flex-col gap-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono-code font-medium bg-rose-500/10 text-rose-400 border border-rose-500/25 shrink-0">
+                <span class="w-1.5 h-1.5 rounded-full bg-rose-500 live-dot"></span>
+                LIVE
+              </span>
+              <h2 id="videoPanelTitle" class="text-sm font-semibold text-white truncate">Stream Monitor</h2>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1.5">
+              <div class="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800">
+                <button id="modeSingleBtn" type="button" class="px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 text-white transition">1-Up</button>
+                <button id="modeWallBtn" type="button" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">2×2 Wall</button>
+              </div>
+
+              <select id="streamSourceSelect" aria-label="Select Stream Source" class="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-blue-500">
+                <option value="dot511">511 Camera Feed</option>
+                <option value="live247">24/7 News Stream</option>
+                <option value="custom">Custom URL</option>
+              </select>
+
+              <select id="targetTileSelect" aria-label="Target Tile" class="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs font-mono-code text-blue-300 focus:outline-none focus:border-blue-500">
+                <option value="main">→ Main</option>
+                <option value="tile-0">→ Tile 1</option>
+                <option value="tile-1">→ Tile 2</option>
+                <option value="tile-2">→ Tile 3</option>
+                <option value="tile-3">→ Tile 4</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Custom URL Input -->
+          <div id="customStreamBar" class="hidden flex-col sm:flex-row gap-2 bg-slate-950 p-2 rounded-lg border border-slate-800">
+            <input id="customStreamInput" type="url" placeholder="https://example.com/stream.m3u8" class="flex-1 bg-slate-900 border border-slate-800 rounded-md px-2.5 py-1.5 text-xs font-mono-code text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500" />
+            <button id="saveCustomStreamBtn" type="button" class="px-3 py-1.5 rounded-md text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition shrink-0">
+              Load
+            </button>
+          </div>
+
+          <!-- 1-Up Viewport -->
+          <div id="singlePlayerViewport" class="relative w-full aspect-video rounded-lg overflow-hidden bg-black border border-slate-800">
+            <video id="hlsVideo" class="w-full h-full object-contain bg-black" controls autoplay playsinline></video>
+            <img id="dotSnapshotImg" alt="Iowa DOT 511 Camera Feed" class="hidden w-full h-full object-contain bg-black" />
+            <iframe id="newsIframe" class="hidden w-full h-full" src="about:blank" title="Live Stream Frame" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+
+            <div id="streamStatusOverlay" class="hidden absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center p-4 text-center gap-2.5">
+              <i data-lucide="tv" class="w-7 h-7 text-blue-400"></i>
+              <p id="streamStatusMsg" class="text-xs sm:text-sm text-slate-200 max-w-md">Stream unavailable in embedded player.</p>
+              <div class="flex flex-wrap items-center justify-center gap-2">
+                <button id="retryStreamBtn" type="button" class="px-3 py-1.5 rounded-md text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition">Next Feed</button>
+                <a id="openDirectStreamLink" href="https://www.511ia.org/list/cameras" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">Open on 511ia.org</a>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2x2 Wall Viewport -->
+          <div id="cameraWallViewport" class="hidden grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+
+          <!-- Stream Footer & Recorder -->
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+            <p id="streamCaption" class="truncate flex-1 min-w-0">Select or drag a camera from the list to begin streaming.</p>
+            <div class="flex items-center gap-2 shrink-0">
+              <button id="singleRecordBtn" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800 transition font-mono-code text-[11px]" title="Record active feed to WebM">
+                <span id="singleRecordDot" class="w-2 h-2 rounded-full bg-rose-500"></span>
+                <span id="singleRecordLabel">Record</span>
+              </button>
+              <button id="refreshFeedMediaBtn" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition">
+                <i data-lucide="refresh-cw" class="w-3 h-3"></i>
+                <span>Reload</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right column: searchable, draggable camera directory -->
+        <div class="lg:col-span-5 ops-panel rounded-xl p-3.5 flex flex-col gap-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <h2 class="text-sm font-semibold text-white">Camera Directory</h2>
+              <span id="directoryCountBadge" class="px-2 py-0.5 rounded bg-slate-950 text-[11px] font-mono-code text-blue-300 border border-slate-800">0</span>
+            </div>
+            <button id="clearFiltersBtn" type="button" class="hidden text-xs font-medium text-blue-400 hover:text-blue-300">
+              Reset Filters
+            </button>
+          </div>
+
+          <!-- Filter Bar -->
+          <div class="flex flex-wrap items-center gap-1.5">
+            <div class="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800 shrink-0">
+              <button type="button" data-status-filter="all" class="status-filter-btn px-2 py-1 rounded-md text-xs font-medium bg-blue-600 text-white transition">All</button>
+              <button type="button" data-status-filter="offline" class="status-filter-btn px-2 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">Offline</button>
+              <button type="button" data-status-filter="online" class="status-filter-btn px-2 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">Online</button>
+              <button type="button" data-status-filter="rwis" class="status-filter-btn px-2 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">RWIS</button>
+            </div>
+
+            <div class="relative flex-1 min-w-[130px]">
+              <i data-lucide="search" class="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+              <input id="cameraSearchInput" type="text" placeholder="Filter route, city, ID…" class="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-2.5 py-1 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500" />
+            </div>
+
+            <select id="routeFilterSelect" aria-label="Filter by Route" class="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs font-mono-code text-slate-200 focus:outline-none focus:border-blue-500 max-w-[125px]">
+              <option value="all">All Routes</option>
+            </select>
+          </div>
+
+          <!-- Scrollable Camera List -->
+          <div id="cameraDirectoryList" class="custom-scroll space-y-1.5 max-h-[500px] overflow-y-auto pr-1"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Detail page: opens when clicking any KPI or metro card, listing offline sites first -->
+    <section id="metroDetailView" class="hidden space-y-4">
+      <div class="ops-panel rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <button id="backToOverviewBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 transition shrink-0">
+            <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i>
+            <span>Overview</span>
+          </button>
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span id="detailMetroCode" class="px-2 py-0.5 rounded bg-slate-950 text-blue-300 border border-slate-800 font-mono-code text-xs font-semibold">DM</span>
+              <h2 id="detailMetroTitle" class="text-base font-bold text-white truncate">Region Cameras</h2>
+            </div>
+            <p id="detailMetroCorridors" class="text-xs text-slate-400 truncate mt-0.5">Public Iowa DOT 511 camera feeds</p>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="relative min-w-[200px]">
+            <i data-lucide="search" class="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+            <input id="detailSearchInput" type="text" placeholder="Filter within list…" class="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500" />
+          </div>
+          <span id="detailOfflineBadge" class="px-2.5 py-1 rounded-md text-xs font-mono-code font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/25">0 Offline</span>
+          <span id="detailOnlineBadge" class="px-2.5 py-1 rounded-md text-xs font-mono-code font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">0 Online</span>
+        </div>
+      </div>
+
+      <!-- Offline Cameras -->
+      <div id="detailOfflineSection" class="ops-panel rounded-xl p-4 space-y-2.5 border-rose-500/25">
+        <div class="flex items-center justify-between">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-rose-400 flex items-center gap-1.5">
+            <i data-lucide="video-off" class="w-3.5 h-3.5"></i>
+            <span>Offline / Non-Responding</span>
+          </h3>
+          <span id="detailOfflineCountLabel" class="text-xs font-mono-code text-slate-400">0 sites</span>
+        </div>
+        <div id="detailOfflineGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2"></div>
+      </div>
+
+      <!-- Online Cameras -->
+      <div id="detailOnlineSection" class="ops-panel rounded-xl p-4 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <h3 class="text-xs font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+            <i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i>
+            <span>Online Feeds</span>
+          </h3>
+          <span id="detailOnlineCountLabel" class="text-xs font-mono-code text-slate-400">0 sites</span>
+        </div>
+        <div id="detailOnlineGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2"></div>
+      </div>
+    </section>
+
+    <!-- Full-screen multi-feed video wall page (1 to 20 streams + collapsible sidebar) -->
+    <section id="cameraWallPageView" class="hidden space-y-3">
+      <div class="ops-panel rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex items-center gap-2.5">
+          <button id="backFromWallBtn" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 transition">
+            <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i>
+            <span>Overview</span>
+          </button>
+          <h2 class="text-sm font-bold text-white flex items-center gap-2">
+            <i data-lucide="layout-grid" class="w-4 h-4 text-blue-400"></i>
+            <span>Multi-Feed Video Wall</span>
+          </h2>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="inline-flex items-center gap-1.5 text-xs text-slate-400">
+            <span>Feeds:</span>
+            <select id="wallCountSelect" class="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs font-mono-code font-semibold text-white focus:outline-none focus:border-blue-500">
+              <option value="1">1</option>
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4" selected>4</option>
+              <option value="5">5</option>
+              <option value="6">6</option>
+              <option value="7">7</option>
+              <option value="8">8</option>
+              <option value="9">9</option>
+              <option value="10">10</option>
+              <option value="12">12</option>
+              <option value="13">13</option>
+              <option value="15">15</option>
+              <option value="16">16</option>
+              <option value="20">20</option>
+            </select>
+          </label>
+
+          <label class="inline-flex items-center gap-1.5 text-xs text-slate-400">
+            <span>Layout:</span>
+            <select id="wallLayoutSelect" class="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-blue-500"></select>
+          </label>
+
+          <button id="wallAutoFillBtn" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-blue-600/15 hover:bg-blue-600/25 text-blue-300 border border-blue-500/30 transition">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+            <span>Auto-Fill</span>
+          </button>
+
+          <button id="toggleWallSidebarBtn" type="button" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800 transition">
+            <i id="toggleWallSidebarIcon" data-lucide="panel-right-close" class="w-3.5 h-3.5 text-blue-400"></i>
+            <span id="toggleWallSidebarText">Hide List</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="flex flex-col lg:flex-row gap-3 items-stretch">
+        <div id="multiWallGridContainer" class="flex-1 min-w-0 grid gap-2 min-h-[560px]"></div>
+
+        <aside id="wallCameraDrawer" class="w-full lg:w-80 xl:w-96 shrink-0 ops-panel rounded-xl p-3 flex flex-col gap-2 max-h-[760px]">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-bold uppercase tracking-wider text-slate-300">Camera Inventory</span>
+            <select id="wallActiveTileSelect" aria-label="Target Wall Tile" class="bg-slate-950 border border-slate-800 rounded-md px-2 py-1 text-[11px] font-mono-code text-blue-300 focus:outline-none focus:border-blue-500"></select>
+          </div>
+
+          <div class="relative">
+            <i data-lucide="search" class="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+            <input id="wallDrawerSearchInput" type="text" placeholder="Search cameras, routes, metros…" class="w-full bg-slate-950 border border-slate-800 rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-blue-500" />
+          </div>
+
+          <div draggable="true" data-wall-drag-news="true" class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 cursor-grab active:cursor-grabbing hover:border-slate-700">
+            <span class="text-xs font-medium text-slate-200 flex items-center gap-1.5">
+              <i data-lucide="grip-vertical" class="w-3.5 h-3.5 text-slate-500"></i>
+              <i data-lucide="tv" class="w-3.5 h-3.5 text-blue-400"></i>
+              24/7 News Stream
+            </span>
+            <button id="wallAssignNewsBtn" type="button" class="px-2 py-0.5 rounded text-[11px] font-mono-code font-medium bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/30 transition">
+              Assign
+            </button>
+          </div>
+
+          <div id="wallCategoryAccordions" class="custom-scroll flex-1 overflow-y-auto space-y-1.5 pr-1"></div>
+        </aside>
+      </div>
+    </section>
+
+  </div>
+
+  <script>
+    (() => {
+      /**
+       * =========================================================================
+       * TABLE OF CONTENTS
+       * =========================================================================
+       *  1. Configuration & Static Datasets (Endpoints, Regions, Map Geo, Layouts)
+       *  2. Application State & Core DOM Utilities
+       *  3. Camera Classification, URL Builders & Deduplication
+       *  4. ArcGIS Telemetry Fetching, Health Probing & LocalStorage Cache
+       *  5. Overview Header, KPI Strip & Metro/Network Health Cards
+       *  6. Interactive Statewide SVG Map (Projection, Rendering, Pan & Zoom)
+       *  7. Camera Directory Sidebar & Region Detail Page
+       *  8. HLS Video Engine & Long-Term WebM Disk Recorder
+       *  9. Shared Video Wall Tile Renderer & Drag-and-Drop Swapper
+       * 10. Overview 1-Up / 2x2 Player & Full-Screen Multi-Feed Video Wall
+       * 11. Event Bindings & Application Bootstrap
+       * =========================================================================
+       */
+
+      // =========================================================================
+      // 1. CONFIGURATION & STATIC DATASETS
+      // =========================================================================
+      const ARCGIS_ENDPOINTS = [
+        'https://opendata.arcgis.com/api/v3/datasets/c4063f200a7b4da5826e2ac86c677cf5_0',
+        'https://services.arcgis.com/8lRhdTsQyJpO52F1/arcgis/rest/services/Traffic_Cameras_View/FeatureServer/0',
+        'https://services.arcgis.com/8lRhdTsQyJpO52F1/arcgis/rest/services/511_IA_Traffic_Cameras_View/FeatureServer/0'
+      ];
+      const CACHE_STORAGE_KEY = 'ia511_cam_inventory_v1';
+      const DOT_CAMERAS_PORTAL = 'https://www.511ia.org/list/cameras';
+
+      const FIELD_ALIASES = {
+        id: ['device_id', 'deviceid', 'camera_id', 'cameraid', 'cam_id', 'id', 'objectid', 'fid'],
+        name: ['desc_', 'description', 'desc', 'name', 'cam_name', 'camera_name', 'location', 'title', 'label'],
+        route: ['route', 'roadway', 'highway', 'corridor', 'route_name', 'hwy'],
+        mm: ['linear_reference', 'milepost', 'mile_marker', 'mm', 'mp', 'postmile'],
+        imageUrl: ['imageurl', 'image_url', 'snapshot_url', 'snapshoturl', 'url', 'img_url', 'still_url'],
+        videoUrl: ['videourl', 'video_url', 'stream_url', 'streamurl', 'hls_url', 'hlsurl', 'm3u8_url'],
+        status: ['status', 'state', 'active', 'is_online', 'online', 'operational']
+      };
+
+      const NEWS_CHANNELS = {
+        live247: {
+          label: '24/7 Live News Stream',
+          streams: [
+            'https://content.uplynk.com/channel/3324f2467c414329b3b0cc5cd987b6be.m3u8',
+            'https://cbsn-us.cbsnstream.cbsnews.com/out/v1/55a8648e8f134e82a470f83d562deeca/master.m3u8',
+            'https://xumo-drct-nbcnn-ir8ze.fast.nbcuni.com/live/master.m3u8',
+            'https://247wlive.foxweather.com/stream/index.m3u8'
+          ],
+          directUrl: 'https://abcnews.go.com/Live'
+        }
+      };
+
+      const REGIONS = [
+        { id: 'des-moines', code: 'DM', title: 'Des Moines Metro', corridors: 'I-235 · I-35 · I-80 · US 65 · IA 5', match: /\bDM\b|DMTV|Des Moines|West Des Moines|Urbandale|Ankeny|Altoona|Grimes|Johnston|Waukee|Clive|Norwalk|Bondurant/i },
+        { id: 'cedar-rapids', code: 'CR', title: 'Cedar Rapids', corridors: 'I-380 · US 30 · US 151 · IA 100', match: /\bCR\b|CRTV|Cedar Rapids|Marion|Hiawatha|Robins/i },
+        { id: 'quad-cities', code: 'QC', title: 'Quad Cities', corridors: 'I-74 · I-80 · I-280 · US 61 · US 67', match: /\bQC\b|QCTV|Davenport|Bettendorf|LeClaire|Eldridge|Quad Cities/i },
+        { id: 'council-bluffs', code: 'CB', title: 'Council Bluffs', corridors: 'I-29 · I-80 · I-480 · I-680 · US 275', match: /\bCB\b|CBTV|Council Bluffs|Crescent|Underwood|Missouri Valley/i },
+        { id: 'sioux-city', code: 'SC', title: 'Sioux City', corridors: 'I-29 · I-129 · US 20 · US 75 · IA 12', match: /\bSC\b|SCTV|Sioux City|Sergeant Bluff|Salix/i },
+        { id: 'waterloo', code: 'WL', title: 'Waterloo / Cedar Falls', corridors: 'I-380 · US 20 · US 218 · US 63', match: /\bWL\b|WLTV|Waterloo|Cedar Falls|Evansdale/i },
+        { id: 'iowa-city', code: 'IC', title: 'Iowa City / Coralville', corridors: 'I-80 · I-380 · US 218 · US 6', match: /\bIC\b|ICTV|Iowa City|Coralville|North Liberty|Tiffin/i },
+        { id: 'dubuque', code: 'DBQ', title: 'Dubuque', corridors: 'US 20 · US 61 · US 151 · US 52', match: /\bDBQ\b|\bDQ\b|DQTV|Dubuque|Peosta|Asbury/i },
+        { id: 'ames', code: 'AM', title: 'Ames / Central IA', corridors: 'I-35 · US 30 · US 69 · Boone · Nevada', match: /\bAM\b|AMTV|Ames|Nevada|Boone|Story City|Huxley/i },
+        { id: 'wrong-way', code: 'WWD', title: 'Wrong-Way Cameras', corridors: 'Wrong-Way Ramp Detection & Alert Sites', match: /wrong[\s_-]*way|\bWWD\b/i },
+        { id: 'rwis', code: 'RWIS', title: 'Statewide RWIS', corridors: 'Roadway Weather Information System Sensors', match: /\bRWIS\b/i },
+        { id: 'rest-areas', code: 'REST', title: 'Statewide Rest Areas', corridors: 'I-80 · I-35 · I-29 · US 20 Rest Areas', match: /^RA\d+|rest\s*area/i }
+      ];
+
+      const DETAIL_VIEWS = {
+        'all-cameras': { code: 'ALL', title: 'All Statewide Iowa DOT Cameras', corridors: 'Complete Statewide Camera Inventory · Offline Listed First', filter: () => true },
+        'online-cameras': { code: 'UP', title: 'All Online Statewide Cameras', corridors: 'Responding with Active Frames Across Iowa', filter: (s) => s.online },
+        'offline-cameras': { code: 'DOWN', title: 'All Offline / Down Statewide Cameras', corridors: 'Non-Responding Camera Feeds Requiring Attention', filter: (s) => !s.online }
+      };
+
+      const REGION_FALLBACK_COORDS = {
+        'des-moines': [-93.6250, 41.5870],
+        'cedar-rapids': [-91.6656, 41.9779],
+        'quad-cities': [-90.5776, 41.5236],
+        'council-bluffs': [-95.8608, 41.2619],
+        'sioux-city': [-96.4050, 42.4964],
+        'waterloo': [-92.3426, 42.4928],
+        'iowa-city': [-91.5302, 41.6611],
+        'dubuque': [-90.6646, 42.5006],
+        'ames': [-93.6319, 42.0308],
+        'rwis': [-93.5320, 42.0900],
+        'rest-areas': [-95.6760, 41.3850],
+        'wrong-way': [-93.6350, 41.5920]
+      };
+
+      const IOWA_BOUNDARY_COORDS = [
+        [-96.453, 43.500], [-96.360, 43.500], [-96.265, 43.500], [-96.170, 43.500], [-96.075, 43.500],
+        [-95.980, 43.500], [-95.885, 43.500], [-95.790, 43.500], [-95.695, 43.500], [-95.600, 43.500],
+        [-95.505, 43.500], [-95.410, 43.500], [-95.315, 43.500], [-95.220, 43.500], [-95.125, 43.500],
+        [-95.030, 43.500], [-94.935, 43.500], [-94.840, 43.500], [-94.745, 43.500], [-94.650, 43.500],
+        [-94.555, 43.500], [-94.460, 43.500], [-94.365, 43.500], [-94.270, 43.500], [-94.175, 43.500],
+        [-94.080, 43.500], [-93.985, 43.500], [-93.890, 43.500], [-93.795, 43.500], [-93.700, 43.500],
+        [-93.605, 43.500], [-93.510, 43.500], [-93.415, 43.500], [-93.320, 43.500], [-93.225, 43.500],
+        [-93.130, 43.500], [-93.035, 43.500], [-92.940, 43.500], [-92.845, 43.500], [-92.750, 43.500],
+        [-92.655, 43.500], [-92.560, 43.500], [-92.465, 43.500], [-92.370, 43.500], [-92.275, 43.500],
+        [-92.180, 43.500], [-92.085, 43.500], [-91.990, 43.500], [-91.895, 43.500], [-91.800, 43.500],
+        [-91.705, 43.500], [-91.610, 43.500], [-91.515, 43.500], [-91.420, 43.500], [-91.325, 43.500],
+        [-91.218, 43.500], [-91.224, 43.470], [-91.214, 43.438], [-91.222, 43.405], [-91.208, 43.370],
+        [-91.192, 43.338], [-91.174, 43.305], [-91.158, 43.272], [-91.168, 43.240], [-91.180, 43.208],
+        [-91.172, 43.175], [-91.158, 43.142], [-91.148, 43.108], [-91.142, 43.072], [-91.148, 43.038],
+        [-91.158, 43.005], [-91.142, 42.972], [-91.118, 42.940], [-91.102, 42.905], [-91.092, 42.870],
+        [-91.084, 42.835], [-91.064, 42.802], [-91.036, 42.770], [-90.996, 42.742], [-90.948, 42.715],
+        [-90.896, 42.688], [-90.842, 42.662], [-90.788, 42.635], [-90.735, 42.608], [-90.684, 42.580],
+        [-90.654, 42.548], [-90.642, 42.515], [-90.625, 42.482], [-90.592, 42.452], [-90.548, 42.425],
+        [-90.498, 42.400], [-90.452, 42.372], [-90.422, 42.340], [-90.416, 42.305], [-90.422, 42.270],
+        [-90.415, 42.235], [-90.392, 42.202], [-90.352, 42.172], [-90.298, 42.145], [-90.242, 42.118],
+        [-90.192, 42.088], [-90.162, 42.055], [-90.152, 42.020], [-90.158, 41.985], [-90.174, 41.950],
+        [-90.184, 41.915], [-90.186, 41.880], [-90.194, 41.845], [-90.214, 41.812], [-90.244, 41.780],
+        [-90.282, 41.750], [-90.324, 41.720], [-90.356, 41.688], [-90.368, 41.655], [-90.376, 41.622],
+        [-90.402, 41.592], [-90.448, 41.568], [-90.506, 41.548], [-90.568, 41.530], [-90.632, 41.512],
+        [-90.695, 41.492], [-90.758, 41.472], [-90.822, 41.455], [-90.886, 41.442], [-90.952, 41.436],
+        [-91.012, 41.422], [-91.046, 41.392], [-91.064, 41.358], [-91.076, 41.322], [-91.084, 41.285],
+        [-91.088, 41.248], [-91.078, 41.210], [-91.056, 41.172], [-91.028, 41.135], [-91.004, 41.098],
+        [-90.986, 41.060], [-90.974, 41.022], [-90.968, 40.982], [-90.974, 40.942], [-90.992, 40.902],
+        [-91.018, 40.865], [-91.052, 40.830], [-91.092, 40.798], [-91.138, 40.768], [-91.188, 40.740],
+        [-91.242, 40.715], [-91.296, 40.690], [-91.348, 40.662], [-91.384, 40.630], [-91.404, 40.595],
+        [-91.412, 40.558], [-91.404, 40.520], [-91.388, 40.482], [-91.374, 40.442], [-91.368, 40.402],
+        [-91.394, 40.382], [-91.434, 40.394], [-91.474, 40.414], [-91.512, 40.436], [-91.548, 40.460],
+        [-91.584, 40.484], [-91.618, 40.508], [-91.652, 40.532], [-91.686, 40.556], [-91.720, 40.580],
+        [-91.810, 40.580], [-91.905, 40.580], [-92.000, 40.580], [-92.095, 40.580], [-92.190, 40.580],
+        [-92.285, 40.580], [-92.380, 40.580], [-92.475, 40.580], [-92.570, 40.580], [-92.665, 40.580],
+        [-92.760, 40.580], [-92.855, 40.580], [-92.950, 40.580], [-93.045, 40.580], [-93.140, 40.580],
+        [-93.235, 40.580], [-93.330, 40.580], [-93.425, 40.580], [-93.520, 40.580], [-93.615, 40.580],
+        [-93.710, 40.580], [-93.805, 40.580], [-93.900, 40.580], [-93.995, 40.580], [-94.090, 40.580],
+        [-94.185, 40.580], [-94.280, 40.580], [-94.375, 40.580], [-94.470, 40.580], [-94.565, 40.580],
+        [-94.660, 40.580], [-94.755, 40.580], [-94.850, 40.580], [-94.945, 40.580], [-95.040, 40.580],
+        [-95.135, 40.580], [-95.230, 40.580], [-95.325, 40.580], [-95.420, 40.580], [-95.515, 40.580],
+        [-95.610, 40.580], [-95.705, 40.580], [-95.768, 40.580], [-95.786, 40.625], [-95.804, 40.672],
+        [-95.822, 40.720], [-95.838, 40.768], [-95.852, 40.816], [-95.864, 40.864], [-95.874, 40.912],
+        [-95.882, 40.960], [-95.888, 41.008], [-95.892, 41.056], [-95.895, 41.104], [-95.902, 41.152],
+        [-95.918, 41.200], [-95.926, 41.248], [-95.918, 41.296], [-95.914, 41.344], [-95.928, 41.392],
+        [-95.962, 41.440], [-96.004, 41.488], [-96.042, 41.536], [-96.074, 41.584], [-96.098, 41.632],
+        [-96.118, 41.680], [-96.134, 41.728], [-96.146, 41.776], [-96.152, 41.824], [-96.148, 41.872],
+        [-96.142, 41.920], [-96.148, 41.968], [-96.168, 42.016], [-96.202, 42.064], [-96.244, 42.112],
+        [-96.288, 42.160], [-96.328, 42.208], [-96.362, 42.256], [-96.388, 42.304], [-96.404, 42.352],
+        [-96.412, 42.400], [-96.414, 42.448], [-96.422, 42.495], [-96.458, 42.535], [-96.492, 42.578],
+        [-96.518, 42.622], [-96.534, 42.668], [-96.544, 42.714], [-96.546, 42.760], [-96.542, 42.806],
+        [-96.536, 42.852], [-96.528, 42.898], [-96.516, 42.944], [-96.502, 42.990], [-96.492, 43.036],
+        [-96.486, 43.082], [-96.482, 43.128], [-96.476, 43.174], [-96.468, 43.220], [-96.462, 43.266],
+        [-96.458, 43.312], [-96.455, 43.358], [-96.453, 43.404], [-96.453, 43.452], [-96.453, 43.500]
+      ];
+
+      const IOWA_CORRIDOR_REF_PATHS = [
+        {
+          id: 'I-80', color: '#3b82f6', width: 2.3, dash: '',
+          pts: [
+            [-95.922, 41.252], [-95.720, 41.265], [-95.510, 41.335], [-95.300, 41.402], [-95.050, 41.448],
+            [-94.800, 41.482], [-94.560, 41.505], [-94.320, 41.522], [-94.060, 41.548], [-93.820, 41.588],
+            [-93.640, 41.652], [-93.420, 41.656], [-93.160, 41.662], [-92.920, 41.675], [-92.660, 41.682],
+            [-92.400, 41.685], [-92.140, 41.686], [-91.880, 41.686], [-91.610, 41.688], [-91.340, 41.668],
+            [-91.080, 41.635], [-90.820, 41.608], [-90.560, 41.585], [-90.375, 41.568]
+          ]
+        },
+        {
+          id: 'I-35', color: '#3b82f6', width: 2.2, dash: '',
+          pts: [
+            [-93.860, 40.580], [-93.835, 40.760], [-93.810, 40.940], [-93.788, 41.120], [-93.770, 41.300],
+            [-93.758, 41.480], [-93.745, 41.625], [-93.645, 41.675], [-93.588, 41.820], [-93.568, 41.980],
+            [-93.556, 42.150], [-93.545, 42.320], [-93.532, 42.500], [-93.516, 42.680], [-93.495, 42.860],
+            [-93.465, 43.040], [-93.432, 43.200], [-93.405, 43.350], [-93.392, 43.500]
+          ]
+        },
+        {
+          id: 'I-29', color: '#3b82f6', width: 2.2, dash: '',
+          pts: [
+            [-95.735, 40.580], [-95.775, 40.750], [-95.815, 40.920], [-95.855, 41.090], [-95.892, 41.248],
+            [-95.922, 41.395], [-95.985, 41.545], [-96.048, 41.695], [-96.092, 41.845], [-96.135, 41.995],
+            [-96.215, 42.145], [-96.305, 42.295], [-96.382, 42.425], [-96.422, 42.495], [-96.468, 42.565]
+          ]
+        },
+        {
+          id: 'I-380', color: '#2563eb', width: 1.9, dash: '',
+          pts: [
+            [-91.695, 41.688], [-91.685, 41.820], [-91.675, 41.965], [-91.745, 42.110], [-91.920, 42.240],
+            [-92.115, 42.360], [-92.315, 42.470], [-92.425, 42.515]
+          ]
+        },
+        {
+          id: 'US-20', color: '#334155', width: 1.5, dash: '',
+          pts: [
+            [-96.405, 42.482], [-96.060, 42.475], [-95.700, 42.468], [-95.340, 42.462], [-94.980, 42.458],
+            [-94.620, 42.455], [-94.220, 42.456], [-93.840, 42.462], [-93.460, 42.468], [-93.080, 42.475],
+            [-92.700, 42.482], [-92.340, 42.488], [-91.960, 42.492], [-91.580, 42.496], [-91.200, 42.498],
+            [-90.880, 42.498], [-90.665, 42.495]
+          ]
+        },
+        {
+          id: 'US-34', color: '#334155', width: 1.4, dash: '',
+          pts: [
+            [-95.880, 41.035], [-95.480, 41.025], [-95.080, 41.018], [-94.680, 41.015], [-94.280, 41.025],
+            [-93.880, 41.032], [-93.480, 41.028], [-93.080, 41.022], [-92.680, 41.018], [-92.320, 41.008],
+            [-91.940, 40.985], [-91.540, 40.962], [-91.115, 40.812]
+          ]
+        },
+        {
+          id: 'US-218', color: '#334155', width: 1.4, dash: '',
+          pts: [
+            [-91.402, 40.405], [-91.485, 40.660], [-91.545, 40.955], [-91.562, 41.280], [-91.568, 41.640],
+            [-92.425, 42.515], [-92.540, 42.740], [-92.655, 42.980], [-92.790, 43.240], [-92.920, 43.500]
+          ]
+        },
+        {
+          id: 'US-75', color: '#334155', width: 1.3, dash: '',
+          pts: [
+            [-96.405, 42.495], [-96.285, 42.680], [-96.175, 42.860], [-96.170, 43.080], [-96.172, 43.300],
+            [-96.175, 43.500]
+          ]
+        },
+        {
+          id: 'US-61', color: '#334155', width: 1.3, dash: '',
+          pts: [
+            [-91.115, 40.812], [-91.110, 41.120], [-91.045, 41.425], [-90.610, 41.525], [-90.575, 41.820],
+            [-90.615, 42.160], [-90.665, 42.495]
+          ]
+        },
+        {
+          id: 'RIVER-DM', color: '#0ea5e9', width: 1.15, dash: '4,4',
+          pts: [
+            [-94.550, 43.480], [-94.420, 43.220], [-94.260, 42.960], [-94.190, 42.720], [-94.140, 42.480],
+            [-93.960, 42.220], [-93.820, 41.960], [-93.640, 41.600], [-93.360, 41.420], [-93.040, 41.280],
+            [-92.720, 41.140], [-92.410, 41.008], [-92.040, 40.820], [-91.720, 40.580]
+          ]
+        }
+      ];
+
+      const BASELINE_CAMERAS = [
+        { id: 'DMTV001', name: 'I-235 @ 31st St (Des Moines)', city: 'Des Moines', route: 'I-235', mm: '6.2', metroId: 'des-moines', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'DMTV012', name: 'I-35/80 @ Merle Hay Rd (Urbandale)', city: 'Urbandale', route: 'I-35/80', mm: '131.0', metroId: 'des-moines', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'DMTV024', name: 'I-35 @ Oralabor Rd (Ankeny)', city: 'Ankeny', route: 'I-35', mm: '90.1', metroId: 'des-moines', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'CRTV005', name: 'I-380 @ 1st Ave NE (Cedar Rapids)', city: 'Cedar Rapids', route: 'I-380', mm: '19.8', metroId: 'cedar-rapids', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'CRTV011', name: 'I-380 @ Blairs Ferry Rd (Hiawatha)', city: 'Hiawatha', route: 'I-380', mm: '24.3', metroId: 'cedar-rapids', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'QCTV002', name: 'I-74 @ State St / Mississippi River (Bettendorf)', city: 'Bettendorf', route: 'I-74', mm: '4.1', metroId: 'quad-cities', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'QCTV009', name: 'I-80 @ Brady St / US-61 (Davenport)', city: 'Davenport', route: 'I-80', mm: '295.4', metroId: 'quad-cities', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'CBTV045', name: 'I-29 @ MM 52.1 / I-80 EB Ramp (Council Bluffs)', city: 'Council Bluffs', route: 'I-29', mm: '52.1', metroId: 'council-bluffs', online: false, imageUrl: '', videoUrl: '' },
+        { id: 'CBTV018', name: 'I-80 @ Madison Ave (Council Bluffs)', city: 'Council Bluffs', route: 'I-80', mm: '5.3', metroId: 'council-bluffs', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'SCTV004', name: 'I-29 @ Hamilton Blvd (Sioux City)', city: 'Sioux City', route: 'I-29', mm: '149.0', metroId: 'sioux-city', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'SCTV012', name: 'US-20 @ Lakeport St (Sioux City)', city: 'Sioux City', route: 'US-20', mm: '4.2', metroId: 'sioux-city', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'WLTV003', name: 'I-380 @ Mitchell Ave (Waterloo)', city: 'Waterloo', route: 'I-380', mm: '71.2', metroId: 'waterloo', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'ICTV004', name: 'I-80 @ Coral Ridge Ave (Coralville)', city: 'Coralville', route: 'I-80', mm: '240.1', metroId: 'iowa-city', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'DQTV002', name: 'US-20 @ Julien Dubuque Bridge (Dubuque)', city: 'Dubuque', route: 'US-20', mm: '320.4', metroId: 'dubuque', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'AMTV003', name: 'I-35 @ US-30 Interchange (Ames)', city: 'Ames', route: 'I-35', mm: '111.8', metroId: 'ames', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'WWD-I235-KEO', name: 'Wrong-Way Ramp — I-235 EB Exit 7 (Keo Way)', city: 'Des Moines', route: 'I-235', mm: '7.1', metroId: 'wrong-way', isWrongWay: true, online: true, imageUrl: '', videoUrl: '' },
+        { id: 'WWD-I80-CB5', name: 'Wrong-Way Ramp — I-80 WB Exit 5 (Madison Ave)', city: 'Council Bluffs', route: 'I-80', mm: '5.1', metroId: 'wrong-way', isWrongWay: true, online: false, imageUrl: '', videoUrl: '' },
+        { id: 'RWIS-I35-AMES', name: 'RWIS — I-35 @ Ames North (MM 124)', city: 'Ames', route: 'I-35', mm: '124.0', metroId: 'rwis', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'RWIS-I80-ADAIR', name: 'RWIS — I-80 @ Adair Hill (MM 76)', city: 'Adair', route: 'I-80', mm: '76.2', metroId: 'rwis', online: true, imageUrl: '', videoUrl: '' },
+        { id: 'RA80EB19', name: 'RA80EB19 — I-80 EB MM 19 Rest Area (Underwood)', city: 'Underwood', route: 'I-80', mm: '19.0', metroId: 'rest-areas', online: false, imageUrl: '', videoUrl: '' },
+        { id: 'RA80WB148', name: 'RA80WB148 — I-80 WB MM 148 Rest Area (Mitchellville)', city: 'Mitchellville', route: 'I-80', mm: '148.0', metroId: 'rest-areas', online: true, imageUrl: '', videoUrl: '' }
+      ];
+
+      const WALL_LAYOUTS = {
+        1: [{ id: '1x1', label: '1×1 Full Screen', cols: 1, rows: 1 }],
+        2: [
+          { id: '2x1', label: '2×1 Side-by-Side', cols: 2, rows: 1 },
+          { id: '1x2', label: '1×2 Stacked', cols: 1, rows: 2 }
+        ],
+        3: [
+          { id: '3x1', label: '3×1 Columns', cols: 3, rows: 1 },
+          { id: 'hero-left-3', label: '1 Hero Left + 2 Right', cols: 2, rows: 2, spans: { 0: 'row-span-2' } },
+          { id: 'hero-top-3', label: '1 Hero Top + 2 Bottom', cols: 2, rows: 2, spans: { 0: 'col-span-2' } }
+        ],
+        4: [
+          { id: '2x2', label: '2×2 Quad Grid', cols: 2, rows: 2 },
+          { id: 'hero-top-4', label: '1 Hero Top + 3 Bottom', cols: 3, rows: 2, spans: { 0: 'col-span-3' } },
+          { id: '4x1', label: '4×1 Strip', cols: 4, rows: 1 }
+        ],
+        5: [
+          { id: 'hero-2x2-5', label: '1 Hero (2×2) + 4 Side', cols: 3, rows: 3, spans: { 0: 'col-span-2 row-span-2' } },
+          { id: 'top2-bot3', label: '2 Top + 3 Bottom', cols: 6, rows: 2, spans: { 0: 'col-span-3', 1: 'col-span-3', 2: 'col-span-2', 3: 'col-span-2', 4: 'col-span-2' } }
+        ],
+        6: [
+          { id: '3x2', label: '3×2 Grid', cols: 3, rows: 2 },
+          { id: '2x3', label: '2×3 Grid', cols: 2, rows: 3 },
+          { id: 'hero-2x2-6', label: '1 Hero (2×2) + 5', cols: 3, rows: 3, spans: { 0: 'col-span-2 row-span-2' } }
+        ],
+        7: [
+          { id: 'hero-2x2-7', label: '1 Hero (2×2) + 6', cols: 4, rows: 3, spans: { 0: 'col-span-2 row-span-2' } },
+          { id: 'top3-bot4', label: '3 Top + 4 Bottom', cols: 4, rows: 2, spans: { 0: 'col-span-2' } }
+        ],
+        8: [
+          { id: '4x2', label: '4×2 Grid', cols: 4, rows: 2 },
+          { id: '2x4', label: '2×4 Grid', cols: 2, rows: 4 },
+          { id: 'dual-hero-8', label: '2 Hero (2×2) + 6', cols: 4, rows: 3, spans: { 0: 'col-span-2 row-span-2', 1: 'col-span-2 row-span-2' } }
+        ],
+        9: [
+          { id: '3x3', label: '3×3 Grid', cols: 3, rows: 3 },
+          { id: 'hero-2x2-9', label: '1 Hero (2×2) + 8', cols: 4, rows: 3, spans: { 0: 'col-span-2 row-span-2' } }
+        ],
+        10: [
+          { id: '5x2', label: '5×2 Grid', cols: 5, rows: 2 },
+          { id: 'hero-2x2-10', label: '1 Hero (2×2) + 9', cols: 4, rows: 3, spans: { 0: 'col-span-2 row-span-2' } },
+          { id: 'dual-hero-10', label: '2 Hero (2×2) + 8', cols: 4, rows: 3, spans: { 0: 'col-span-2 row-span-2', 1: 'col-span-2 row-span-2' } }
+        ],
+        12: [
+          { id: '4x3', label: '4×3 Grid', cols: 4, rows: 3 },
+          { id: '3x4', label: '3×4 Grid', cols: 3, rows: 4 },
+          { id: 'hero-2x2-12', label: '1 Hero (2×2) + 11', cols: 4, rows: 4, spans: { 0: 'col-span-2 row-span-2' } }
+        ],
+        13: [
+          { id: 'hero-2x2-13', label: '1 Hero (2×2) + 12', cols: 4, rows: 4, spans: { 0: 'col-span-2 row-span-2' } },
+          { id: '5col-13', label: '5-Column Matrix', cols: 5, rows: 3 }
+        ],
+        15: [
+          { id: '5x3', label: '5×3 Grid', cols: 5, rows: 3 },
+          { id: '3x5', label: '3×5 Grid', cols: 3, rows: 5 }
+        ],
+        16: [
+          { id: '4x4', label: '4×4 Grid', cols: 4, rows: 4 },
+          { id: 'hero-2x2-16', label: '1 Hero (2×2) + 15', cols: 5, rows: 4, spans: { 0: 'col-span-2 row-span-2' } }
+        ],
+        20: [
+          { id: '5x4', label: '5×4 Grid', cols: 5, rows: 4 },
+          { id: '4x5', label: '4×5 Grid', cols: 4, rows: 5 }
+        ]
+      };
+
+      // =========================================================================
+      // 2. APPLICATION STATE & CORE DOM UTILITIES
+      // =========================================================================
+      const store = {
+        sites: [],
+        usingFallback: false,
+        lastScan: null,
+        isScanning: false,
+        metroFilter: 'all',
+        statusFilter: 'all',
+        routeFilter: 'all',
+        searchQuery: '',
+        mapFilter: 'all',
+        mapZoom: 1,
+        mapPanX: 0,
+        mapPanY: 0,
+        activeDetailMetroId: null,
+        detailSearchQuery: '',
+        wallViewActive: false,
+        wallFeedCount: 4,
+        wallLayoutId: '2x2',
+        wallSidebarOpen: true,
+        wallDrawerSearch: '',
+        wallSelectedTile: 0,
+        wallExpandedGroups: { offline: true, 'des-moines': true },
+        multiWallSlots: Array.from({ length: 20 }, () => ({ type: 'empty' })),
+        multiWallHls: {},
+        viewMode: 'single',
+        targetTile: 'main',
+        customStreamUrl: '',
+        newsFallbackIdx: 0,
+        singleHls: null,
+        wallHls: {},
+        singleSlot: { type: 'dot511', cameraId: 'DMTV001' },
+        wallSlots: [
+          { type: 'dot511', cameraId: 'DMTV001' },
+          { type: 'dot511', cameraId: 'CRTV005' },
+          { type: 'dot511', cameraId: 'QCTV002' },
+          { type: 'dot511', cameraId: 'SCTV004' }
+        ],
+        recorders: {}
+      };
+
+      const $ = (id) => document.getElementById(id);
+
+      function escapeHtml(str) {
+        return String(str ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function refreshIcons() {
+        if (window.lucide) window.lucide.createIcons();
+      }
+
+      // =========================================================================
+      // 3. CAMERA CLASSIFICATION, URL BUILDERS & DEDUPLICATION
+      // =========================================================================
+      function pickField(attrs, aliasKey) {
+        if (!attrs || typeof attrs !== 'object') return undefined;
+        const candidates = FIELD_ALIASES[aliasKey] || [aliasKey];
+        const lowerMap = {};
+        for (const k of Object.keys(attrs)) {
+          lowerMap[k.toLowerCase()] = attrs[k];
+        }
+        for (const alias of candidates) {
+          const val = lowerMap[alias];
+          if (val !== undefined && val !== null && String(val).trim() !== '') {
+            return val;
+          }
+        }
+        return undefined;
+      }
+
+      function normalizeLonLat(geom, attrs) {
+        let x = Number(geom?.x ?? geom?.longitude ?? pickField(attrs, 'lon') ?? attrs?.Longitude ?? attrs?.LON ?? attrs?.X);
+        let y = Number(geom?.y ?? geom?.latitude ?? pickField(attrs, 'lat') ?? attrs?.Latitude ?? attrs?.LAT ?? attrs?.Y);
+        if (Number.isNaN(x) || Number.isNaN(y) || (x === 0 && y === 0)) {
+          return { lon: null, lat: null };
+        }
+        if (Math.abs(x) > 180 || Math.abs(y) > 90) {
+          const lon = (x / 20037508.34) * 180;
+          let lat = (y / 20037508.34) * 180;
+          lat = (180 / Math.PI) * (2 * Math.atan(Math.exp((lat * Math.PI) / 180)) - Math.PI / 2);
+          x = lon;
+          y = lat;
+        }
+        if (x < -97.5 || x > -89.5 || y < 39.8 || y > 44.2) {
+          return { lon: null, lat: null };
+        }
+        return { lon: Number(x.toFixed(5)), lat: Number(y.toFixed(5)) };
+      }
+
+      function isWrongWaySite(cam) {
+        if (!cam) return false;
+        if (cam.isWrongWay || cam.metroId === 'wrong-way') return true;
+        return /wrong[\s_-]*way|\bWWD\b/i.test(`${cam.name || ''} ${cam.Desc_ || ''} ${cam.id || ''} ${cam.device_id || ''}`);
+      }
+
+      function isRwisSite(cam) {
+        if (!cam) return false;
+        return cam.metroId === 'rwis' || /\bRWIS\b/i.test(`${cam.name || ''} ${cam.Desc_ || ''} ${cam.id || ''} ${cam.device_id || ''}`);
+      }
+
+      function enforceHttpsIfNeeded(url) {
+        let trimmed = String(url || '').trim();
+        if (!trimmed) return '';
+        if (window.location.protocol === 'https:' && /^http:\/\//i.test(trimmed)) {
+          trimmed = trimmed.replace(/^http:\/\//i, 'https://');
+        }
+        return trimmed;
+      }
+
+      function getSnapshotProxyFallbackUrl(rawUrl) {
+        const clean = String(rawUrl || '').trim().replace(/^https?:\/\//i, '');
+        if (!clean || window.location.protocol !== 'https:') return '';
+        return `https://wsrv.nl/?url=${encodeURIComponent(clean)}&n=-1`;
+      }
+
+      function getPublicDotUrl(cam) {
+        if (!cam) return DOT_CAMERAS_PORTAL;
+        const vid = enforceHttpsIfNeeded(cam.videoUrl);
+        if (vid && /^https?:\/\//i.test(vid)) return vid;
+        const img = enforceHttpsIfNeeded(cam.imageUrl);
+        if (img && /^https?:\/\//i.test(img)) return img;
+        return DOT_CAMERAS_PORTAL;
+      }
+
+      function getCameraHlsUrl(cam) {
+        if (!cam) return '';
+        const raw = enforceHttpsIfNeeded(cam.videoUrl);
+        if (/\.m3u8(\?|$)/i.test(raw)) return raw;
+        const id = String(cam.id || '').trim();
+        if (/^[A-Z]{2,4}TV\d+/i.test(id)) {
+          return enforceHttpsIfNeeded(`https://iowadot.tv/hls/${id.toLowerCase()}.m3u8`);
+        }
+        return '';
+      }
+
+      function toEmbedUrl(rawUrl) {
+        const trimmed = String(rawUrl || '').trim();
+        if (!trimmed) return '';
+        try {
+          const u = new URL(trimmed);
+          if (u.hostname.includes('youtube.com')) {
+            const v = u.searchParams.get('v');
+            if (v) return `https://www.youtube.com/embed/${v}?autoplay=1&mute=1`;
+            if (u.pathname.startsWith('/live/')) {
+              const id = u.pathname.split('/live/')[1]?.split('/')[0];
+              if (id) return `https://www.youtube.com/embed/${id}?autoplay=1&mute=1`;
+            }
+          }
+          if (u.hostname === 'youtu.be') {
+            const id = u.pathname.replace('/', '');
+            if (id) return `https://www.youtube.com/embed/${id}?autoplay=1&mute=1`;
+          }
+          return trimmed;
+        } catch (e) {
+          return trimmed;
+        }
+      }
+
+      function classifyIowaMetro(attrs, geometry) {
+        const desc = String(pickField(attrs, 'name') || '');
+        const id = String(pickField(attrs, 'id') || '');
+        const route = String(pickField(attrs, 'route') || '');
+        const combined = `${desc} ${id} ${route}`;
+
+        if (isWrongWaySite({ Desc_: desc, device_id: id })) return 'wrong-way';
+        if (/^RA\d+/i.test(id) || /^RA\d+/i.test(desc) || /rest\s*area/i.test(desc)) return 'rest-areas';
+        if (/\bRWIS\b/i.test(combined)) return 'rwis';
+
+        for (const r of REGIONS) {
+          if (['wrong-way', 'rest-areas', 'rwis'].includes(r.id)) continue;
+          if (r.match && r.match.test(combined)) return r.id;
+        }
+
+        const { lon: x, lat: y } = normalizeLonLat(geometry, attrs);
+        if (x !== null && y !== null) {
+          if (x <= -95.2 && y >= 42.1) return 'sioux-city';
+          if (x <= -94.8 && y < 42.1) return 'council-bluffs';
+          if (x > -94.2 && x < -93.1 && y >= 41.9 && y <= 42.35) return 'ames';
+          if (x > -94.3 && x < -93.1 && y >= 41.3 && y < 41.9) return 'des-moines';
+          if (x >= -92.7 && x <= -92.0 && y >= 42.3 && y <= 42.7) return 'waterloo';
+          if (x >= -91.9 && x <= -91.35 && y >= 41.85 && y <= 42.2) return 'cedar-rapids';
+          if (x >= -91.85 && x <= -91.25 && y >= 41.5 && y < 41.85) return 'iowa-city';
+          if (x >= -91.1 && y >= 42.25) return 'dubuque';
+          if (x >= -91.0 && y < 41.8) return 'quad-cities';
+        }
+        return 'des-moines';
+      }
+
+      function inferCityName(attrs, metroId) {
+        const desc = String(pickField(attrs, 'name') || '');
+        const paren = desc.match(/\(([^)]+)\)/);
+        if (paren && paren[1].length <= 28) return paren[1].trim();
+        const region = REGIONS.find((r) => r.id === metroId);
+        return region ? region.title.split('/')[0].trim() : 'Iowa';
+      }
+
+      function getCameraSiteInfo(attrs) {
+        const raw = String(pickField(attrs, 'name') || pickField(attrs, 'id') || 'Camera').trim();
+        const raMatch = raw.match(/^(RA\d+[A-Z0-9]*)/i);
+        if (raMatch) {
+          const code = raMatch[1].toUpperCase();
+          return { key: `ra:${code}`, label: raw };
+        }
+        const stripped = raw
+          .replace(/\s*[-–/]\s*(?:Center|Entry|Entrance|Exit|Lot|Parking|Truck|Car|Cam(?:era)?\s*\d+|View\s*\d+|Pic\s*\d+|Stream\s*\d+)\b.*$/i, '')
+          .trim();
+        return { key: `site:${stripped.toLowerCase()}`, label: stripped || raw };
+      }
+
+      // =========================================================================
+      // 4. ARCGIS TELEMETRY FETCHING, HEALTH PROBING & LOCALSTORAGE CACHE
+      // =========================================================================
+      async function fetchJsonWithTimeout(url, timeoutMs = 10000) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const res = await fetch(url, { signal: controller.signal });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          if (data && data.error) {
+            throw new Error(data.error.message || `ArcGIS Error ${data.error.code || ''}`);
+          }
+          return data;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      function saveCachedInventory(sites) {
+        try {
+          if (!Array.isArray(sites) || sites.length === 0) return;
+          localStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify({
+            version: 2,
+            savedAt: Date.now(),
+            sites
+          }));
+        } catch (e) {}
+      }
+
+      function loadCachedInventory() {
+        try {
+          const raw = localStorage.getItem(CACHE_STORAGE_KEY);
+          if (!raw) return null;
+          const parsed = JSON.parse(raw);
+          const maxAgeMs = 24 * 60 * 60 * 1000;
+          if (
+            parsed &&
+            parsed.version === 2 &&
+            typeof parsed.savedAt === 'number' &&
+            Date.now() - parsed.savedAt < maxAgeMs &&
+            Array.isArray(parsed.sites) &&
+            parsed.sites.length > 0
+          ) {
+            return parsed;
+          }
+        } catch (e) {}
+        return null;
+      }
+
+      async function resolveArcGisFeatures() {
+        const candidateServiceUrls = [];
+
+        for (const ep of ARCGIS_ENDPOINTS) {
+          if (/\/FeatureServer\/\d+\/?$/i.test(ep) || /\/MapServer\/\d+\/?$/i.test(ep)) {
+            candidateServiceUrls.push(ep.replace(/\/+$/, ''));
+          } else {
+            try {
+              const meta = await fetchJsonWithTimeout(ep, 8000);
+              const resolved = meta?.data?.attributes?.url || meta?.url;
+              if (resolved && /^https?:\/\//i.test(resolved)) {
+                candidateServiceUrls.push(resolved.replace(/\/+$/, ''));
+              }
+            } catch (e) {}
+          }
+        }
+
+        const uniqueServices = [...new Set(candidateServiceUrls)];
+        let lastErr = new Error('No reachable Iowa DOT camera endpoints');
+
+        for (const serviceUrl of uniqueServices) {
+          try {
+            const allFeatures = [];
+            let resultOffset = 0;
+            const pageSize = 1000;
+            let keepPaging = true;
+
+            while (keepPaging && resultOffset < 10000) {
+              const queryUrl = `${serviceUrl}/query?where=1%3D1&outFields=*&returnGeometry=true&outSR=4326&resultOffset=${resultOffset}&resultRecordCount=${pageSize}&f=json`;
+              const json = await fetchJsonWithTimeout(queryUrl, 12000);
+              const batch = Array.isArray(json.features) ? json.features : [];
+              allFeatures.push(...batch);
+
+              if (json.exceededTransferLimit === true && batch.length > 0) {
+                resultOffset += batch.length;
+              } else {
+                keepPaging = false;
+              }
+            }
+
+            if (allFeatures.length > 0) {
+              return allFeatures;
+            }
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+
+        throw lastErr;
+      }
+
+      async function probeAllCameras() {
+        if (store.isScanning) return;
+        store.isScanning = true;
+
+        const scanIcon = $('probeAllIcon');
+        const scanText = $('probeBtnText');
+        const progWrap = $('probeProgressWrap');
+        const progText = $('probeProgressText');
+        const progBar = $('probeProgressBar');
+
+        if (scanIcon) scanIcon.classList.add('animate-spin');
+        if (scanText) scanText.textContent = 'Scanning…';
+        if (progWrap) progWrap.classList.remove('hidden');
+        if (progText) progText.textContent = 'Discovering Iowa DOT camera service…';
+        if (progBar) progBar.style.width = '5%';
+
+        try {
+          const features = await resolveArcGisFeatures();
+
+          const pingImageUrl = (srcUrl) =>
+            new Promise((resolve) => {
+              if (!srcUrl || !/^https?:\/\//i.test(srcUrl)) return resolve(false);
+              const img = new Image();
+              const timer = setTimeout(() => resolve(false), 5500);
+              img.onload = () => { clearTimeout(timer); resolve(img.naturalWidth > 0); };
+              img.onerror = () => { clearTimeout(timer); resolve(false); };
+              img.src = `${srcUrl}${srcUrl.includes('?') ? '&' : '?'}_t=${Date.now()}`;
+            });
+
+          const checkImage = async (url) => {
+            if (!url) return false;
+            const directOk = await pingImageUrl(url);
+            if (directOk) return true;
+            const proxyUrl = getSnapshotProxyFallbackUrl(url);
+            return proxyUrl ? await pingImageUrl(proxyUrl) : false;
+          };
+
+          const checkStreamManifest = async (url) => {
+            if (!url || !/^https?:\/\//i.test(url)) return false;
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 4500);
+            try {
+              const res = await fetch(url, { method: 'HEAD', signal: controller.signal });
+              return res.ok;
+            } catch (e) {
+              return false;
+            } finally {
+              clearTimeout(timer);
+            }
+          };
+
+          const siteMap = new Map();
+          const batchSize = 25;
+
+          for (let i = 0; i < features.length; i += batchSize) {
+            const batch = features.slice(i, i + batchSize);
+            const pct = Math.min(100, Math.round(((i + batch.length) / features.length) * 100));
+            if (progText) progText.textContent = `Probing ${i + batch.length} / ${features.length} feeds…`;
+            if (progBar) progBar.style.width = `${pct}%`;
+
+            const probed = await Promise.all(
+              batch.map(async (f) => {
+                const attrs = f.attributes || {};
+                const geom = f.geometry || {};
+                const metroId = classifyIowaMetro(attrs, geom);
+                const city = inferCityName(attrs, metroId);
+                const siteInfo = getCameraSiteInfo(attrs);
+                const imageUrl = enforceHttpsIfNeeded(pickField(attrs, 'imageUrl'));
+                const videoUrl = enforceHttpsIfNeeded(pickField(attrs, 'videoUrl'));
+                const statusRaw = String(pickField(attrs, 'status') || '').toLowerCase();
+                const explicitlyDown = ['offline', 'down', 'inactive', 'false', '0'].includes(statusRaw);
+                let isAlive = false;
+                if (!explicitlyDown) {
+                  isAlive = imageUrl ? await checkImage(imageUrl) : false;
+                  if (!isAlive && videoUrl) {
+                    isAlive = await checkStreamManifest(videoUrl);
+                  }
+                }
+                return { attrs, geom, metroId, city, siteInfo, imgOk: isAlive, imageUrl, videoUrl };
+              })
+            );
+
+            for (const r of probed) {
+              const existing = siteMap.get(r.siteInfo.key);
+              const mmRaw = pickField(r.attrs, 'mm');
+              const mmStr = mmRaw !== undefined && mmRaw !== null && mmRaw !== '' && !Number.isNaN(Number(mmRaw))
+                ? Number(mmRaw).toFixed(1)
+                : '';
+              const routeStr = String(pickField(r.attrs, 'route') || '').trim() || 'Iowa DOT';
+              const { lon: rawLon, lat: rawLat } = normalizeLonLat(r.geom, r.attrs);
+
+              if (!existing) {
+                const camId = String(pickField(r.attrs, 'id') || r.siteInfo.key);
+                siteMap.set(r.siteInfo.key, {
+                  id: camId,
+                  name: r.siteInfo.label,
+                  city: r.city,
+                  route: routeStr,
+                  mm: mmStr,
+                  metroId: r.metroId,
+                  lon: rawLon,
+                  lat: rawLat,
+                  isWrongWay: isWrongWaySite({ Desc_: r.siteInfo.label, device_id: camId }),
+                  online: r.imgOk,
+                  imageUrl: r.imageUrl,
+                  videoUrl: r.videoUrl
+                });
+              } else {
+                if (isWrongWaySite({ Desc_: r.siteInfo.label, device_id: existing.id })) existing.isWrongWay = true;
+                if (existing.lon === null && rawLon !== null) existing.lon = rawLon;
+                if (existing.lat === null && rawLat !== null) existing.lat = rawLat;
+                if (r.imgOk && !existing.online) {
+                  existing.online = true;
+                  existing.imageUrl = r.imageUrl || existing.imageUrl;
+                  existing.videoUrl = r.videoUrl || existing.videoUrl;
+                }
+              }
+            }
+          }
+
+          store.sites = Array.from(siteMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+          store.usingFallback = false;
+          store.lastScan = new Date();
+          saveCachedInventory(store.sites);
+        } catch (err) {
+          const cached = loadCachedInventory();
+          if (cached && (!store.sites.length || store.usingFallback)) {
+            store.sites = cached.sites;
+            store.usingFallback = true;
+          } else if (!store.sites.length) {
+            store.sites = BASELINE_CAMERAS.map((c, idx) => {
+              const base = REGION_FALLBACK_COORDS[c.metroId] || [-93.625, 41.587];
+              const angle = idx * 2.39996;
+              const radius = 0.035 + (idx % 5) * 0.018;
+              return {
+                ...c,
+                lon: Number((base[0] + Math.cos(angle) * radius * 1.25).toFixed(4)),
+                lat: Number((base[1] + Math.sin(angle) * radius).toFixed(4))
+              };
+            });
+            store.usingFallback = true;
+          }
+          store.lastScan = new Date();
+        } finally {
+          store.isScanning = false;
+          if (scanIcon) scanIcon.classList.remove('animate-spin');
+          if (scanText) scanText.textContent = 'Scan Feeds';
+          if (progWrap) progWrap.classList.add('hidden');
+
+          const badge = $('telemetrySourceBadge');
+          if (badge) {
+            badge.innerHTML = store.usingFallback
+              ? `<span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>Cached Inventory`
+              : `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 live-dot"></span>ArcGIS Live`;
+          }
+
+          if ($('lastScanLabel') && store.lastScan) {
+            $('lastScanLabel').textContent = 'Scanned ' + store.lastScan.toLocaleTimeString('en-US', {
+              timeZone: 'America/Chicago',
+              hour: 'numeric',
+              minute: '2-digit'
+            }) + ' CT';
+          }
+
+          populateRouteDropdown();
+          renderAll();
+        }
+      }
+
+      // =========================================================================
+      // 5. OVERVIEW HEADER, KPI STRIP & METRO/NETWORK HEALTH CARDS
+      // =========================================================================
+      function updateClock() {
+        const el = $('clockDisplay');
+        if (!el) return;
+        el.textContent = new Date().toLocaleTimeString('en-US', {
+          timeZone: 'America/Chicago',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit'
+        }) + ' CT';
+      }
+
+      function renderKpiStrip() {
+        const total = store.sites.length;
+        const online = store.sites.filter((s) => s.online).length;
+        const offline = total - online;
+        const uptime = total > 0 ? ((online / total) * 100).toFixed(1) : '0.0';
+        const rwisSites = store.sites.filter((s) => isRwisSite(s));
+        const rwisOnline = rwisSites.filter((s) => s.online).length;
+
+        $('kpiTotal').textContent = total;
+        $('kpiTotalSub').textContent = `Click to view all ${total} sites`;
+        $('kpiOnline').textContent = online;
+        $('kpiUptimeBadge').textContent = `${uptime}%`;
+        $('kpiOffline').textContent = offline;
+        $('kpiRwis').textContent = rwisSites.length;
+        $('kpiRwisSub').textContent = `${rwisOnline} online · ${rwisSites.length - rwisOnline} offline`;
+      }
+
+      function renderMetroCards() {
+        const grid = $('metrosGrid');
+        if (!grid) return;
+
+        grid.innerHTML = REGIONS.map((region) => {
+          const regionSites = store.sites.filter((s) => {
+            if (region.id === 'wrong-way') return isWrongWaySite(s);
+            if (region.id === 'rwis') return isRwisSite(s);
+            return s.metroId === region.id;
+          });
+          const total = regionSites.length;
+          const online = regionSites.filter((s) => s.online).length;
+          const offline = total - online;
+          const pct = total > 0 ? Math.round((online / total) * 100) : 100;
+          const isSelected = store.metroFilter === region.id;
+
+          return `
+            <div data-metro-card="${escapeHtml(region.id)}" role="button" tabindex="0" class="metro-health-card cursor-pointer ops-panel-interactive rounded-xl p-3 flex flex-col justify-between gap-2 ${
+              isSelected ? 'border-blue-500 bg-slate-900/90' : ''
+            }">
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5">
+                    <span class="px-1.5 py-0.2 rounded bg-slate-800 text-blue-300 border border-slate-700 font-mono-code text-[10px] font-semibold">${escapeHtml(region.code)}</span>
+                    <h3 class="text-xs font-bold text-white truncate">${escapeHtml(region.title)}</h3>
+                  </div>
+                  <p class="text-[10px] text-slate-400 truncate mt-1">${escapeHtml(region.corridors)}</p>
+                </div>
+                <span class="text-xs font-mono-code font-bold ${offline > 0 ? 'text-amber-300' : 'text-emerald-400'} tabular-nums shrink-0">${pct}%</span>
+              </div>
+
+              <div class="space-y-1.5">
+                <div class="w-full h-1 rounded-full bg-slate-950 overflow-hidden">
+                  <div class="h-full ${offline > 0 ? 'bg-amber-400' : 'bg-emerald-400'}" style="width: ${pct}%"></div>
+                </div>
+                <div class="flex items-center justify-between text-[11px] font-mono-code tabular-nums">
+                  <span class="text-emerald-400">${online} up</span>
+                  <span class="${offline > 0 ? 'text-rose-400 font-semibold' : 'text-slate-500'}">${offline} down</span>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        grid.querySelectorAll('.metro-health-card').forEach((card) => {
+          const openCard = () => {
+            const id = card.getAttribute('data-metro-card');
+            if (id) openMetroDetailPage(id);
+          };
+          card.addEventListener('click', openCard);
+          card.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              openCard();
+            }
+          });
+        });
+      }
+
+      // =========================================================================
+      // 6. INTERACTIVE STATEWIDE SVG MAP (PROJECTION, RENDERING, PAN & ZOOM)
+      // =========================================================================
+      function projectIowaCoord(lon, lat) {
+        const minLon = -96.75;
+        const maxLon = -90.05;
+        const minLat = 40.32;
+        const maxLat = 43.62;
+        const padX = 48;
+        const padY = 32;
+        const w = 920 - padX * 2;
+        const h = 560 - padY * 2;
+        const x = padX + ((lon - minLon) / (maxLon - minLon)) * w;
+        const y = padY + ((maxLat - lat) / (maxLat - minLat)) * h;
+        return [Number(x.toFixed(1)), Number(y.toFixed(1))];
+      }
+
+      function getCameraCoords(cam, fallbackIdx) {
+        if (typeof cam.lon === 'number' && typeof cam.lat === 'number' && !Number.isNaN(cam.lon) && !Number.isNaN(cam.lat)) {
+          return [cam.lon, cam.lat];
+        }
+        const base = REGION_FALLBACK_COORDS[cam.metroId] || [-93.625, 41.587];
+        const angle = fallbackIdx * 2.39996;
+        const radius = 0.03 + (fallbackIdx % 5) * 0.015;
+        return [
+          Number((base[0] + Math.cos(angle) * radius * 1.25).toFixed(4)),
+          Number((base[1] + Math.sin(angle) * radius).toFixed(4))
+        ];
+      }
+
+      function clampMapTransform() {
+        const z = Math.max(1, Math.min(14, store.mapZoom || 1));
+        store.mapZoom = Number(z.toFixed(2));
+        if (store.mapZoom <= 1.001) {
+          store.mapZoom = 1;
+          store.mapPanX = 0;
+          store.mapPanY = 0;
+          return;
+        }
+        const maxPanX = 920 * (store.mapZoom - 1) * 0.55;
+        const maxPanY = 560 * (store.mapZoom - 1) * 0.55;
+        store.mapPanX = Math.max(-maxPanX, Math.min(maxPanX, store.mapPanX));
+        store.mapPanY = Math.max(-maxPanY, Math.min(maxPanY, store.mapPanY));
+      }
+
+      function applyMapTransform() {
+        clampMapTransform();
+        const g = $('iowaMapTransformGroup');
+        if (g) {
+          g.setAttribute('transform', `translate(${store.mapPanX.toFixed(1)} ${store.mapPanY.toFixed(1)}) scale(${store.mapZoom})`);
+        }
+        const badge = $('mapZoomBadge');
+        if (badge) badge.textContent = `${store.mapZoom.toFixed(1)}×`;
+
+        const invScale = 1 / Math.pow(store.mapZoom, 0.65);
+        const svg = $('iowaStateMapSvg');
+        if (!svg) return;
+        svg.querySelectorAll('.map-cam-dot').forEach((dot) => {
+          const baseR = Number(dot.getAttribute('data-base-r') || 3.4);
+          dot.setAttribute('r', Math.max(0.85, baseR * invScale).toFixed(2));
+          dot.setAttribute('stroke-width', Math.max(0.25, 0.8 * invScale).toFixed(2));
+        });
+        svg.querySelectorAll('.map-city-label').forEach((lbl) => {
+          lbl.setAttribute('font-size', Math.max(3.2, 9.5 * invScale).toFixed(1));
+        });
+        svg.querySelectorAll('.map-city-dot').forEach((cDot) => {
+          cDot.setAttribute('r', Math.max(0.7, 2.2 * invScale).toFixed(2));
+        });
+      }
+
+      function zoomMapAt(factor, clientX, clientY) {
+        const svg = $('iowaStateMapSvg');
+        const oldZoom = store.mapZoom || 1;
+        const newZoom = Math.max(1, Math.min(14, Number((oldZoom * factor).toFixed(2))));
+        if (newZoom === oldZoom) return;
+
+        let pivotX = 460;
+        let pivotY = 280;
+        if (svg && typeof clientX === 'number' && typeof clientY === 'number') {
+          const rect = svg.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            const scale = Math.min(rect.width / 920, rect.height / 560);
+            const offsetX = (rect.width - 920 * scale) / 2;
+            const offsetY = (rect.height - 560 * scale) / 2;
+            pivotX = Math.max(0, Math.min(920, (clientX - rect.left - offsetX) / scale));
+            pivotY = Math.max(0, Math.min(560, (clientY - rect.top - offsetY) / scale));
+          }
+        }
+
+        const worldX = (pivotX - store.mapPanX) / oldZoom;
+        const worldY = (pivotY - store.mapPanY) / oldZoom;
+        store.mapZoom = newZoom;
+        store.mapPanX = pivotX - worldX * newZoom;
+        store.mapPanY = pivotY - worldY * newZoom;
+        applyMapTransform();
+      }
+
+      function resetMapTransform() {
+        store.mapZoom = 1;
+        store.mapPanX = 0;
+        store.mapPanY = 0;
+        applyMapTransform();
+      }
+
+      function renderIowaMap() {
+        const svg = $('iowaStateMapSvg');
+        const summaryEl = $('mapPlotSummary');
+        const tooltipEl = $('iowaMapTooltip');
+        if (!svg) return;
+        if (tooltipEl) tooltipEl.classList.add('hidden');
+
+        document.querySelectorAll('.map-filter-btn').forEach((btn) => {
+          const active = btn.getAttribute('data-map-filter') === store.mapFilter;
+          btn.className = active
+            ? 'map-filter-btn px-2 py-0.5 rounded-md font-medium bg-blue-600 text-white'
+            : 'map-filter-btn px-2 py-0.5 rounded-md font-medium text-slate-400 hover:text-white';
+        });
+
+        const statePts = IOWA_BOUNDARY_COORDS
+          .map(([lon, lat]) => projectIowaCoord(lon, lat).join(','))
+          .join(' ');
+
+        const corridorsSvg = IOWA_CORRIDOR_REF_PATHS.map((path) => {
+          const pts = path.pts.map(([lon, lat]) => projectIowaCoord(lon, lat).join(',')).join(' ');
+          return `<polyline points="${pts}" fill="none" stroke="${path.color}" stroke-width="${path.width}" stroke-linecap="round" stroke-linejoin="round" ${
+            path.dash ? `stroke-dasharray="${path.dash}"` : ''
+          } opacity="0.72" />`;
+        }).join('');
+
+        const visibleSites = store.sites.filter((cam) => {
+          if (store.mapFilter === 'online') return cam.online;
+          if (store.mapFilter === 'offline') return !cam.online;
+          if (store.mapFilter === 'rwis') return isRwisSite(cam);
+          if (store.mapFilter === 'wwd') return isWrongWaySite(cam);
+          return true;
+        });
+
+        const orderedSites = [
+          ...visibleSites.filter((c) => c.online && !isRwisSite(c) && !isWrongWaySite(c)),
+          ...visibleSites.filter((c) => c.online && (isRwisSite(c) || isWrongWaySite(c))),
+          ...visibleSites.filter((c) => !c.online)
+        ];
+
+        const markersSvg = orderedSites
+          .map((cam, idx) => {
+            const [lon, lat] = getCameraCoords(cam, idx);
+            const [cx, cy] = projectIowaCoord(lon, lat);
+            let fill = '#34d399';
+            let r = 3.2;
+            if (!cam.online) {
+              fill = '#f43f5e';
+              r = 4.4;
+            } else if (isWrongWaySite(cam)) {
+              fill = '#fbbf24';
+              r = 4.0;
+            } else if (isRwisSite(cam)) {
+              fill = '#22d3ee';
+              r = 3.6;
+            }
+            return `<circle cx="${cx}" cy="${cy}" r="${r}" data-base-r="${r}" fill="${fill}" stroke="#090d16" stroke-width="0.8" data-map-cam="${escapeHtml(cam.id)}" class="map-cam-dot cursor-pointer transition-opacity hover:opacity-100" opacity="0.92" />`;
+          })
+          .join('');
+
+        const cityLabels = [
+          { name: 'Des Moines', lon: -93.625, lat: 41.587, dx: 7, dy: -6 },
+          { name: 'Cedar Rapids', lon: -91.666, lat: 41.978, dx: 7, dy: -5 },
+          { name: 'Quad Cities', lon: -90.578, lat: 41.524, dx: -52, dy: -7 },
+          { name: 'Council Bluffs', lon: -95.861, lat: 41.262, dx: 7, dy: 3 },
+          { name: 'Sioux City', lon: -96.405, lat: 42.496, dx: 7, dy: -4 },
+          { name: 'Waterloo', lon: -92.343, lat: 42.493, dx: 7, dy: -5 },
+          { name: 'Iowa City', lon: -91.530, lat: 41.661, dx: 7, dy: 8 },
+          { name: 'Dubuque', lon: -90.665, lat: 42.501, dx: -44, dy: -6 },
+          { name: 'Ames', lon: -93.632, lat: 42.031, dx: 7, dy: -4 }
+        ];
+
+        const labelsSvg = cityLabels
+          .map((c) => {
+            const [x, y] = projectIowaCoord(c.lon, c.lat);
+            return `
+              <g pointer-events="none">
+                <circle class="map-city-dot" cx="${x}" cy="${y}" r="2.2" fill="#e2e8f0" opacity="0.65" />
+                <text class="map-city-label" x="${(x + c.dx).toFixed(1)}" y="${(y + c.dy).toFixed(1)}" fill="#94a3b8" font-size="9.5" font-family="JetBrains Mono, monospace" font-weight="600">${escapeHtml(c.name)}</text>
+              </g>
+            `;
+          })
+          .join('');
+
+        svg.innerHTML = `
+          <defs>
+            <pattern id="iaGridPattern" width="40" height="40" patternUnits="userSpaceOnUse">
+              <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5" opacity="0.45" />
+            </pattern>
+          </defs>
+          <rect width="920" height="560" fill="url(#iaGridPattern)" />
+          <g id="iowaMapTransformGroup">
+            <polygon points="${statePts}" fill="#0f172a" stroke="#475569" stroke-width="1.8" stroke-linejoin="round" />
+            ${corridorsSvg}
+            ${markersSvg}
+            ${labelsSvg}
+          </g>
+        `;
+
+        applyMapTransform();
+
+        if (summaryEl) {
+          summaryEl.textContent = `${visibleSites.length} plotted`;
+        }
+
+        const showTooltip = (cam, clientX, clientY) => {
+          if (!tooltipEl || !cam) return;
+          const wrap = svg.parentElement;
+          const rect = wrap.getBoundingClientRect();
+          const left = Math.min(rect.width - 230, Math.max(8, clientX - rect.left + 12));
+          const top = Math.min(rect.height - 76, Math.max(8, clientY - rect.top - 12));
+          tooltipEl.style.left = `${left}px`;
+          tooltipEl.style.top = `${top}px`;
+          $('mapTooltipTitle').textContent = cam.name;
+          const stEl = $('mapTooltipStatus');
+          stEl.textContent = cam.online ? 'ONLINE' : 'OFFLINE';
+          stEl.className = cam.online
+            ? 'px-1.5 py-0.2 rounded text-[10px] font-mono-code font-semibold uppercase bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0'
+            : 'px-1.5 py-0.2 rounded text-[10px] font-mono-code font-semibold uppercase bg-rose-500/15 text-rose-300 border border-rose-500/30 shrink-0';
+          $('mapTooltipMeta').textContent = `${cam.route}${cam.mm ? ' MM ' + cam.mm : ''} · ${cam.city}`;
+          tooltipEl.classList.remove('hidden');
+        };
+
+        svg.querySelectorAll('.map-cam-dot').forEach((dot) => {
+          const camId = dot.getAttribute('data-map-cam');
+          const cam = store.sites.find((s) => s.id === camId);
+          if (!cam) return;
+          dot.addEventListener('mouseenter', (e) => showTooltip(cam, e.clientX, e.clientY));
+          dot.addEventListener('mousemove', (e) => showTooltip(cam, e.clientX, e.clientY));
+          dot.addEventListener('mouseleave', () => tooltipEl?.classList.add('hidden'));
+          dot.addEventListener('click', (e) => {
+            if (svg.dataset.justDragged === '1') {
+              e.stopPropagation();
+              return;
+            }
+            const target = $('targetTileSelect')?.value || store.targetTile || 'main';
+            assignSlot(target, { type: 'dot511', cameraId: cam.id });
+            store.viewMode = target === 'main' ? 'single' : 'wall';
+            renderVideoArea();
+            $('singlePlayerViewport')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          });
+        });
+      }
+
+      function setupMapInteractions() {
+        const viewport = $('iowaMapViewport');
+        const svg = $('iowaStateMapSvg');
+        if (!viewport || !svg || viewport.dataset.bound === '1') return;
+        viewport.dataset.bound = '1';
+
+        let isPanning = false;
+        let hasMoved = false;
+        let startClientX = 0;
+        let startClientY = 0;
+        let startPanX = 0;
+        let startPanY = 0;
+        let pinchStartDist = 0;
+        let pinchStartZoom = 1;
+
+        const clientDeltaToSvg = (dx, dy) => {
+          const rect = svg.getBoundingClientRect();
+          const scale = Math.min(rect.width / 920, rect.height / 560) || 1;
+          return [dx / scale, dy / scale];
+        };
+
+        viewport.addEventListener('wheel', (e) => {
+          e.preventDefault();
+          const factor = e.deltaY < 0 ? 1.25 : 0.8;
+          zoomMapAt(factor, e.clientX, e.clientY);
+        }, { passive: false });
+
+        viewport.addEventListener('mousedown', (e) => {
+          if (e.button !== 0 || e.target.closest('button')) return;
+          isPanning = true;
+          hasMoved = false;
+          startClientX = e.clientX;
+          startClientY = e.clientY;
+          startPanX = store.mapPanX;
+          startPanY = store.mapPanY;
+        });
+
+        window.addEventListener('mousemove', (e) => {
+          if (!isPanning) return;
+          const dx = e.clientX - startClientX;
+          const dy = e.clientY - startClientY;
+          if (Math.abs(dx) > 3 || Math.abs(dy) > 3) hasMoved = true;
+          if (!hasMoved) return;
+          const [sdx, sdy] = clientDeltaToSvg(dx, dy);
+          store.mapPanX = startPanX + sdx;
+          store.mapPanY = startPanY + sdy;
+          applyMapTransform();
+        });
+
+        window.addEventListener('mouseup', () => {
+          if (!isPanning) return;
+          isPanning = false;
+          if (hasMoved) {
+            svg.dataset.justDragged = '1';
+            setTimeout(() => { svg.dataset.justDragged = '0'; }, 80);
+          }
+        });
+
+        viewport.addEventListener('touchstart', (e) => {
+          if (e.target.closest('button')) return;
+          if (e.touches.length === 1) {
+            isPanning = true;
+            hasMoved = false;
+            startClientX = e.touches[0].clientX;
+            startClientY = e.touches[0].clientY;
+            startPanX = store.mapPanX;
+            startPanY = store.mapPanY;
+          } else if (e.touches.length === 2) {
+            isPanning = false;
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            pinchStartDist = Math.hypot(dx, dy) || 1;
+            pinchStartZoom = store.mapZoom || 1;
+          }
+        }, { passive: true });
+
+        viewport.addEventListener('touchmove', (e) => {
+          if (e.touches.length === 1 && isPanning) {
+            e.preventDefault();
+            const dx = e.touches[0].clientX - startClientX;
+            const dy = e.touches[0].clientY - startClientY;
+            if (Math.abs(dx) > 3 || Math.abs(dy) > 3) hasMoved = true;
+            const [sdx, sdy] = clientDeltaToSvg(dx, dy);
+            store.mapPanX = startPanX + sdx;
+            store.mapPanY = startPanY + sdy;
+            applyMapTransform();
+          } else if (e.touches.length === 2) {
+            e.preventDefault();
+            const dx = e.touches[0].clientX - e.touches[1].clientX;
+            const dy = e.touches[0].clientY - e.touches[1].clientY;
+            const dist = Math.hypot(dx, dy) || 1;
+            const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+            const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+            const targetZoom = Math.max(1, Math.min(14, pinchStartZoom * (dist / pinchStartDist)));
+            zoomMapAt(targetZoom / (store.mapZoom || 1), midX, midY);
+          }
+        }, { passive: false });
+
+        viewport.addEventListener('touchend', () => {
+          isPanning = false;
+        });
+
+        $('mapZoomInBtn')?.addEventListener('click', () => zoomMapAt(1.35));
+        $('mapZoomOutBtn')?.addEventListener('click', () => zoomMapAt(0.74));
+        $('mapZoomResetBtn')?.addEventListener('click', resetMapTransform);
+      }
+
+      // =========================================================================
+      // 7. CAMERA DIRECTORY SIDEBAR & REGION DETAIL PAGE
+      // =========================================================================
+      function populateRouteDropdown() {
+        const sel = $('routeFilterSelect');
+        if (!sel) return;
+        const prev = store.routeFilter;
+        const routes = [...new Set(store.sites.map((s) => s.route).filter(Boolean))].sort();
+        sel.innerHTML =
+          '<option value="all">All Routes</option>' +
+          routes.map((r) => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join('');
+        sel.value = routes.includes(prev) ? prev : 'all';
+        store.routeFilter = sel.value;
+      }
+
+      function hasActiveFilters() {
+        return (
+          store.metroFilter !== 'all' ||
+          store.statusFilter !== 'all' ||
+          store.routeFilter !== 'all' ||
+          store.searchQuery.trim() !== ''
+        );
+      }
+
+      function matchesSearch(cam, q) {
+        if (!q) return true;
+        const hay = `${cam.name} ${cam.id} ${cam.city} ${cam.route} ${cam.mm ? 'mm ' + cam.mm : ''}`.toLowerCase();
+        return hay.includes(q);
+      }
+
+      function renderDirectoryList() {
+        const listEl = $('cameraDirectoryList');
+        const countBadge = $('directoryCountBadge');
+        const clearBtn = $('clearFiltersBtn');
+        if (!listEl) return;
+
+        document.querySelectorAll('.status-filter-btn').forEach((btn) => {
+          const active = btn.getAttribute('data-status-filter') === store.statusFilter;
+          btn.className = active
+            ? 'status-filter-btn px-2 py-1 rounded-md text-xs font-medium bg-blue-600 text-white transition'
+            : 'status-filter-btn px-2 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition';
+        });
+
+        if (clearBtn) clearBtn.classList.toggle('hidden', !hasActiveFilters());
+
+        const q = store.searchQuery.trim().toLowerCase();
+        const filtered = store.sites.filter((cam) => {
+          if (store.metroFilter !== 'all') {
+            if (store.metroFilter === 'wrong-way' && !isWrongWaySite(cam)) return false;
+            else if (store.metroFilter === 'rwis' && !isRwisSite(cam)) return false;
+            else if (!['wrong-way', 'rwis'].includes(store.metroFilter) && cam.metroId !== store.metroFilter) return false;
+          }
+          if (store.statusFilter === 'offline' && cam.online) return false;
+          if (store.statusFilter === 'online' && !cam.online) return false;
+          if (store.statusFilter === 'rwis' && !isRwisSite(cam)) return false;
+          if (store.routeFilter !== 'all' && cam.route !== store.routeFilter) return false;
+          return matchesSearch(cam, q);
+        });
+
+        filtered.sort((a, b) => (a.online === b.online ? a.name.localeCompare(b.name) : a.online ? 1 : -1));
+
+        if (countBadge) countBadge.textContent = filtered.length;
+
+        if (filtered.length === 0) {
+          listEl.innerHTML = `<div class="rounded-lg bg-slate-950 border border-slate-800 px-3 py-6 text-center text-xs text-slate-400">No cameras match active filters.</div>`;
+          return;
+        }
+
+        const targetLabel = store.targetTile === 'main' ? 'Main' : `Tile ${Number(store.targetTile.split('-')[1]) + 1}`;
+
+        listEl.innerHTML = filtered
+          .map((cam) => `
+            <div draggable="true" data-drag-cam="${escapeHtml(cam.id)}" class="overview-cam-row cursor-grab active:cursor-grabbing rounded-lg bg-slate-950/80 border ${
+              cam.online ? 'border-slate-800 hover:border-slate-700' : 'border-rose-500/35 bg-rose-950/10'
+            } px-2.5 py-2 flex items-center justify-between gap-2 transition">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-1.5">
+                  <i data-lucide="grip-vertical" class="w-3.5 h-3.5 text-slate-600 shrink-0"></i>
+                  <span class="w-1.5 h-1.5 rounded-full shrink-0 ${cam.online ? 'bg-emerald-400' : 'bg-rose-500'}"></span>
+                  <span class="text-xs font-medium text-slate-100 truncate">${escapeHtml(cam.name)}</span>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 mt-1 pl-4">
+                  <span class="px-1.5 py-0.2 rounded bg-slate-900 text-slate-300 border border-slate-800">${escapeHtml(cam.city)}</span>
+                  <span class="px-1.5 py-0.2 rounded bg-slate-900 text-blue-300 font-mono-code border border-slate-800">${escapeHtml(cam.route)}</span>
+                  ${cam.mm ? `<span class="font-mono-code">MM ${escapeHtml(cam.mm)}</span>` : ''}
+                </div>
+              </div>
+
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" data-route-cam="${escapeHtml(cam.id)}" class="route-cam-row-btn px-2 py-1 rounded text-[11px] font-mono-code font-medium bg-blue-600/15 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/30 transition">
+                  → ${escapeHtml(targetLabel)}
+                </button>
+                <a href="${escapeHtml(getPublicDotUrl(cam))}" target="_blank" rel="noopener noreferrer" class="p-1 rounded bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-blue-300 border border-slate-800 transition" title="Open Public DOT Stream">
+                  <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+                </a>
+              </div>
+            </div>
+          `)
+          .join('');
+
+        listEl.querySelectorAll('.overview-cam-row').forEach((row) => {
+          row.addEventListener('dragstart', (e) => {
+            const camId = row.getAttribute('data-drag-cam');
+            if (!camId || !e.dataTransfer) return;
+            e.dataTransfer.setData('application/x-ia511-cam', camId);
+            e.dataTransfer.setData('text/plain', camId);
+            e.dataTransfer.effectAllowed = 'copy';
+          });
+        });
+
+        listEl.querySelectorAll('.route-cam-row-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const camId = btn.getAttribute('data-route-cam');
+            if (!camId) return;
+            const target = $('targetTileSelect')?.value || store.targetTile || 'main';
+            assignSlot(target, { type: 'dot511', cameraId: camId });
+            renderVideoArea();
+          });
+        });
+      }
+
+      function openMetroDetailPage(metroId) {
+        store.wallViewActive = false;
+        store.activeDetailMetroId = metroId;
+        store.detailSearchQuery = '';
+        if ($('detailSearchInput')) $('detailSearchInput').value = '';
+        renderAll();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+
+      function closeMetroDetailPage() {
+        store.activeDetailMetroId = null;
+        store.detailSearchQuery = '';
+        renderAll();
+      }
+
+      function renderCameraCardLink(cam) {
+        return `
+          <a href="${escapeHtml(getPublicDotUrl(cam))}" target="_blank" rel="noopener noreferrer" class="ops-panel rounded-lg p-3 flex items-center justify-between gap-3 border ${
+            cam.online ? 'border-slate-800 hover:border-blue-500/60' : 'border-rose-500/40 bg-rose-950/15 hover:border-rose-400'
+          } transition group">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full shrink-0 ${cam.online ? 'bg-emerald-400' : 'bg-rose-500'}"></span>
+                <span class="text-xs font-semibold text-slate-100 group-hover:text-blue-300 truncate">${escapeHtml(cam.name)}</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 mt-1 pl-4">
+                <span class="px-1.5 py-0.2 rounded bg-slate-900 text-slate-300 border border-slate-800">${escapeHtml(cam.city)}</span>
+                <span class="px-1.5 py-0.2 rounded bg-slate-900 text-blue-300 font-mono-code border border-slate-800">${escapeHtml(cam.route)}</span>
+                ${cam.mm ? `<span class="font-mono-code">MM ${escapeHtml(cam.mm)}</span>` : ''}
+                <span class="text-slate-500 font-mono-code">· ${escapeHtml(cam.id)}</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-mono-code font-semibold uppercase ${
+                cam.online
+                  ? 'bg-emerald-500/10 text-emerald-300 border border-emerald-500/25'
+                  : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+              }">
+                ${cam.online ? 'ONLINE' : 'OFFLINE'}
+              </span>
+              <i data-lucide="external-link" class="w-3.5 h-3.5 text-slate-500 group-hover:text-blue-400"></i>
+            </div>
+          </a>
+        `;
+      }
+
+      function renderMetroDetailPage() {
+        const mainView = $('mainDashboardView');
+        const detailView = $('metroDetailView');
+        if (!mainView || !detailView) return;
+
+        if (!store.activeDetailMetroId) {
+          detailView.classList.add('hidden');
+          mainView.classList.remove('hidden');
+          return;
+        }
+
+        mainView.classList.add('hidden');
+        detailView.classList.remove('hidden');
+
+        const specialCfg = DETAIL_VIEWS[store.activeDetailMetroId];
+        const metro = specialCfg || REGIONS.find((r) => r.id === store.activeDetailMetroId) || REGIONS[0];
+        $('detailMetroCode').textContent = metro.code;
+        $('detailMetroTitle').textContent = metro.title;
+        $('detailMetroCorridors').textContent = metro.corridors;
+
+        const q = store.detailSearchQuery.trim().toLowerCase();
+        const metroSites = store.sites.filter((s) => {
+          if (specialCfg) {
+            if (!specialCfg.filter(s)) return false;
+          } else if (metro.id === 'wrong-way') {
+            if (!isWrongWaySite(s)) return false;
+          } else if (metro.id === 'rwis') {
+            if (!isRwisSite(s)) return false;
+          } else if (s.metroId !== metro.id) {
+            return false;
+          }
+          return matchesSearch(s, q);
+        });
+
+        const offlineCams = metroSites.filter((s) => !s.online);
+        const onlineCams = metroSites.filter((s) => s.online);
+
+        $('detailOfflineBadge').textContent = `${offlineCams.length} Offline`;
+        $('detailOnlineBadge').textContent = `${onlineCams.length} Online`;
+        $('detailOfflineCountLabel').textContent = `${offlineCams.length} site${offlineCams.length === 1 ? '' : 's'}`;
+        $('detailOnlineCountLabel').textContent = `${onlineCams.length} site${onlineCams.length === 1 ? '' : 's'}`;
+
+        const offlineSection = $('detailOfflineSection');
+        const offlineGrid = $('detailOfflineGrid');
+        if (offlineSection && offlineGrid) {
+          if (store.activeDetailMetroId === 'online-cameras') {
+            offlineSection.classList.add('hidden');
+          } else {
+            offlineSection.classList.remove('hidden');
+            offlineGrid.innerHTML = offlineCams.length === 0
+              ? `<div class="col-span-full rounded-lg bg-emerald-950/20 border border-emerald-500/25 px-3.5 py-2.5 text-xs text-emerald-300 font-medium">All cameras in ${escapeHtml(metro.title)} are responding online.</div>`
+              : offlineCams.map(renderCameraCardLink).join('');
+          }
+        }
+
+        const onlineSection = $('detailOnlineSection');
+        const onlineGrid = $('detailOnlineGrid');
+        if (onlineSection && onlineGrid) {
+          if (store.activeDetailMetroId === 'offline-cameras') {
+            onlineSection.classList.add('hidden');
+          } else {
+            onlineSection.classList.remove('hidden');
+            onlineGrid.innerHTML = onlineCams.length === 0
+              ? `<div class="col-span-full rounded-lg bg-slate-950 border border-slate-800 px-3.5 py-3 text-xs text-slate-400">No online cameras match your filter.</div>`
+              : onlineCams.map(renderCameraCardLink).join('');
+          }
+        }
+      }
+
+      // =========================================================================
+      // 8. HLS VIDEO ENGINE & LONG-TERM WEBM DISK RECORDER
+      // =========================================================================
+      function destroyHlsPool(pool) {
+        Object.keys(pool).forEach((k) => {
+          try { pool[k].destroy(); } catch (e) {}
+          delete pool[k];
+        });
+      }
+
+      function destroySingleHls() {
+        if (store.singleHls) {
+          try { store.singleHls.destroy(); } catch (e) {}
+          store.singleHls = null;
+        }
+        const video = $('hlsVideo');
+        if (video) {
+          video.pause();
+          video.removeAttribute('src');
+          video.load();
+        }
+      }
+
+      function attachHlsToVideo(videoEl, url, poolObj, poolKey, onFatalFallback) {
+        if (!videoEl || !url) {
+          if (onFatalFallback) onFatalFallback();
+          return;
+        }
+        if (poolObj[poolKey]) {
+          try { poolObj[poolKey].destroy(); } catch (e) {}
+          delete poolObj[poolKey];
+        }
+        try {
+          if (window.Hls && window.Hls.isSupported()) {
+            const activeCount = Object.keys(store.wallHls).length + Object.keys(store.multiWallHls).length + (store.singleHls ? 1 : 0);
+            const hls = new window.Hls({
+              enableWorker: activeCount < 4,
+              lowLatencyMode: true,
+              manifestLoadingTimeOut: 8000,
+              manifestLoadingMaxRetry: 1,
+              levelLoadingTimeOut: 8000,
+              maxBufferLength: 12,
+              maxMaxBufferLength: 24
+            });
+            poolObj[poolKey] = hls;
+            hls.loadSource(url);
+            hls.attachMedia(videoEl);
+            hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+              videoEl.muted = true;
+              videoEl.play().catch(() => {});
+            });
+            hls.on(window.Hls.Events.ERROR, (ev, data) => {
+              if (data && data.fatal) {
+                try { hls.destroy(); } catch (e) {}
+                delete poolObj[poolKey];
+                if (onFatalFallback) onFatalFallback();
+              }
+            });
+          } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+            videoEl.src = url;
+            videoEl.muted = true;
+            videoEl.onerror = () => { if (onFatalFallback) onFatalFallback(); };
+            videoEl.play().catch(() => {});
+          } else if (onFatalFallback) {
+            onFatalFallback();
+          }
+        } catch (err) {
+          if (onFatalFallback) onFatalFallback();
+        }
+      }
+
+      function playNewsFallbackChain(videoEl, poolObj, poolKey, startIdx, onExhausted) {
+        const streams = NEWS_CHANNELS.live247.streams;
+        const tryIndex = (idx) => {
+          if (idx >= streams.length) {
+            if (onExhausted) onExhausted();
+            return;
+          }
+          attachHlsToVideo(videoEl, streams[idx], poolObj, poolKey, () => tryIndex(idx + 1));
+        };
+        tryIndex(startIdx % streams.length);
+      }
+
+      function updateRecorderUI(recKey, isRecording, labelText) {
+        if (recKey === 'single') {
+          const btn = $('singleRecordBtn');
+          const dot = $('singleRecordDot');
+          const lbl = $('singleRecordLabel');
+          if (btn) {
+            btn.className = isRecording
+              ? 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/50 transition font-mono-code text-[11px]'
+              : 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800 transition font-mono-code text-[11px]';
+          }
+          if (dot) dot.classList.toggle('rec-dot', isRecording);
+          if (lbl) lbl.textContent = labelText || (isRecording ? 'Stop 00:00' : 'Record');
+          return;
+        }
+        const tileBtn = document.querySelector(`[data-tile-rec-btn="${recKey}"]`);
+        if (tileBtn) {
+          tileBtn.className = isRecording
+            ? 'tile-rec-btn inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-600 text-white font-mono-code text-[10px] font-semibold transition'
+            : 'tile-rec-btn inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 font-mono-code text-[10px] transition';
+          tileBtn.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${isRecording ? 'bg-white rec-dot' : 'bg-rose-500'}"></span><span>${escapeHtml(labelText || (isRecording ? 'STOP' : 'REC'))}</span>`;
+        }
+      }
+
+      function stopCameraRecording(recKey) {
+        const entry = store.recorders[recKey];
+        if (!entry) return;
+        entry.stopping = true;
+        clearInterval(entry.timerId);
+        if (entry.snapIntervalId) clearInterval(entry.snapIntervalId);
+        try {
+          if (entry.recorder && entry.recorder.state !== 'inactive') entry.recorder.stop();
+        } catch (e) {}
+        delete store.recorders[recKey];
+        updateRecorderUI(recKey, false, recKey === 'single' ? 'Record' : 'REC');
+      }
+
+      function stopAllScopeRecordings(prefix) {
+        Object.keys(store.recorders).forEach((key) => {
+          if (key === prefix || key.startsWith(`${prefix}_`)) {
+            stopCameraRecording(key);
+          }
+        });
+      }
+
+      function formatRecordingElapsed(totalSeconds) {
+        const days = Math.floor(totalSeconds / 86400);
+        const hrs = Math.floor((totalSeconds % 86400) / 3600);
+        const mins = Math.floor((totalSeconds % 3600) / 60);
+        const secs = totalSeconds % 60;
+        const mm = String(mins).padStart(2, '0');
+        const ss = String(secs).padStart(2, '0');
+        if (days > 0) {
+          return `${days}d ${String(hrs).padStart(2, '0')}:${mm}:${ss}`;
+        }
+        if (hrs > 0) {
+          return `${String(hrs).padStart(2, '0')}:${mm}:${ss}`;
+        }
+        return `${mm}:${ss}`;
+      }
+
+      function downloadRecordedBlob(blob, labelName, partNum) {
+        if (!blob || blob.size === 0) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const safeName = String(labelName || 'ia511-feed').replace(/[^a-z0-9_-]+/gi, '_').slice(0, 40);
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        const partSuffix = partNum > 1 ? `_part${String(partNum).padStart(3, '0')}` : '';
+        a.href = url;
+        a.download = `${safeName}_${stamp}${partSuffix}.webm`;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => {
+          a.remove();
+          URL.revokeObjectURL(url);
+        }, 60000);
+      }
+
+      async function toggleCameraRecording(recKey, videoEl, imgEl, labelName) {
+        if (store.recorders[recKey]) {
+          stopCameraRecording(recKey);
+          return;
+        }
+        if (typeof MediaRecorder === 'undefined') return;
+
+        let stream = null;
+        let snapIntervalId = null;
+
+        if (videoEl && !videoEl.classList.contains('hidden') && videoEl.style.display !== 'none' && videoEl.readyState >= 2) {
+          try {
+            stream = videoEl.captureStream ? videoEl.captureStream(25) : (videoEl.mozCaptureStream ? videoEl.mozCaptureStream(25) : null);
+          } catch (e) {
+            stream = null;
+          }
+        }
+
+        if (!stream && imgEl && !imgEl.classList.contains('hidden') && imgEl.style.display !== 'none' && imgEl.src) {
+          const canvas = document.createElement('canvas');
+          canvas.width = 640;
+          canvas.height = 360;
+          const ctx = canvas.getContext('2d');
+          let tainted = false;
+          const drawFrame = () => {
+            ctx.fillStyle = '#090d16';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            if (!tainted) {
+              try {
+                if (imgEl.complete && imgEl.naturalWidth > 0) {
+                  ctx.drawImage(imgEl, 0, 0, canvas.width, canvas.height);
+                }
+              } catch (e) {
+                tainted = true;
+              }
+            }
+            if (tainted) {
+              ctx.fillStyle = '#94a3b8';
+              ctx.font = '13px monospace';
+              ctx.fillText('Cross-origin snapshot blocked by CORS policy', 24, canvas.height / 2);
+            }
+            ctx.fillStyle = 'rgba(9,13,22,0.75)';
+            ctx.fillRect(0, canvas.height - 24, canvas.width, 24);
+            ctx.fillStyle = '#e2e8f0';
+            ctx.font = '12px monospace';
+            ctx.fillText(`${labelName} · ${new Date().toLocaleTimeString('en-US', { timeZone: 'America/Chicago' })} CT`, 10, canvas.height - 8);
+          };
+          drawFrame();
+          snapIntervalId = setInterval(drawFrame, 1000);
+          try {
+            stream = canvas.captureStream ? canvas.captureStream(5) : null;
+          } catch (e) {
+            stream = null;
+          }
+        }
+
+        if (!stream) {
+          const cap = $('streamCaption');
+          if (cap) cap.textContent = 'Browser blocked recording on this cross-origin feed. Try a live HLS stream.';
+          return;
+        }
+
+        const safeName = String(labelName || 'ia511-feed').replace(/[^a-z0-9_-]+/gi, '_').slice(0, 40);
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+          ? 'video/webm;codecs=vp9'
+          : (MediaRecorder.isTypeSupported('video/webm') ? 'video/webm' : '');
+
+        let fileWritable = null;
+        let writeQueue = Promise.resolve();
+        if (typeof window.showSaveFilePicker === 'function') {
+          try {
+            const handle = await window.showSaveFilePicker({
+              suggestedName: `${safeName}_${stamp}.webm`,
+              types: [{ description: 'WebM Video Recording', accept: { 'video/webm': ['.webm'] } }]
+            });
+            fileWritable = await handle.createWritable();
+          } catch (err) {
+            if (err && err.name === 'AbortError') {
+              if (snapIntervalId) clearInterval(snapIntervalId);
+              return;
+            }
+            fileWritable = null;
+          }
+        }
+
+        const recState = {
+          recorder: null,
+          timerId: null,
+          snapIntervalId,
+          labelName,
+          stopping: false,
+          partNum: 1,
+          segmentStartedAt: Date.now()
+        };
+
+        const SEGMENT_MAX_MS = 60 * 60 * 1000;
+
+        const startSegmentRecorder = () => {
+          let chunks = [];
+          let recorder;
+          try {
+            recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+          } catch (e) {
+            if (snapIntervalId) clearInterval(snapIntervalId);
+            return;
+          }
+
+          recState.recorder = recorder;
+          recState.segmentStartedAt = Date.now();
+
+          recorder.ondataavailable = (ev) => {
+            if (!ev.data || ev.data.size === 0) return;
+            if (fileWritable) {
+              const chunk = ev.data;
+              writeQueue = writeQueue.then(() => fileWritable.write(chunk)).catch(() => {});
+            } else {
+              chunks.push(ev.data);
+              if (!recState.stopping && Date.now() - recState.segmentStartedAt >= SEGMENT_MAX_MS && recorder.state === 'recording') {
+                recorder.stop();
+              }
+            }
+          };
+
+          recorder.onstop = async () => {
+            if (fileWritable) {
+              if (recState.stopping) {
+                try {
+                  await writeQueue;
+                  await fileWritable.close();
+                } catch (e) {}
+              }
+              return;
+            }
+
+            if (chunks.length > 0) {
+              const blob = new Blob(chunks, { type: mimeType || 'video/webm' });
+              const completedPart = recState.partNum;
+              chunks = [];
+              downloadRecordedBlob(blob, labelName, completedPart);
+            }
+
+            if (!recState.stopping && stream.active) {
+              recState.partNum += 1;
+              startSegmentRecorder();
+            }
+          };
+
+          recorder.start(2000);
+        };
+
+        startSegmentRecorder();
+
+        const startedAt = Date.now();
+        recState.timerId = setInterval(() => {
+          const secs = Math.floor((Date.now() - startedAt) / 1000);
+          const elapsedStr = formatRecordingElapsed(secs);
+          updateRecorderUI(recKey, true, recKey === 'single' ? `Stop ${elapsedStr}` : elapsedStr);
+        }, 500);
+
+        store.recorders[recKey] = recState;
+        updateRecorderUI(recKey, true, recKey === 'single' ? 'Stop 00:00' : '00:00');
+      }
+
+      // =========================================================================
+      // 9. SHARED VIDEO WALL TILE RENDERER & DRAG-AND-DROP SWAPPER
+      // =========================================================================
+      function renderWallTileMarkup({ scope, idx, slot, spanClass, isSelected, showFocusBtn, showRemoveBtn }) {
+        const recKey = `${scope}_${idx}`;
+        const activeRec = store.recorders[recKey];
+
+        if (!slot || slot.type === 'empty') {
+          return `
+            <div draggable="true" data-tile-idx="${idx}" class="wall-tile ${spanClass} rounded-lg bg-slate-950 border ${
+              isSelected ? 'border-blue-500' : 'border-slate-800 border-dashed'
+            } flex flex-col items-center justify-center p-3 text-center gap-1.5 min-h-[160px] cursor-grab active:cursor-grabbing transition">
+              <div class="flex items-center gap-1.5 pointer-events-none">
+                <span class="px-1.5 py-0.5 rounded bg-slate-900 text-slate-400 font-mono-code text-[10px]">#${idx + 1}</span>
+                <span class="text-xs font-medium text-slate-400">Empty Slot</span>
+              </div>
+              <span class="text-[11px] text-slate-500 pointer-events-none">Drop a camera or tile here</span>
+            </div>
+          `;
+        }
+
+        if (slot.type === 'live247' || slot.type === 'custom') {
+          const title = slot.type === 'live247' ? NEWS_CHANNELS.live247.label : 'Custom Stream';
+          const isHls = slot.type === 'live247' || /\.m3u8(\?|$)/i.test(slot.url || '');
+          return `
+            <div draggable="true" data-tile-idx="${idx}" class="wall-tile ${spanClass} rounded-lg bg-slate-950 border ${
+              isSelected ? 'border-blue-500' : 'border-slate-800'
+            } overflow-hidden flex flex-col min-h-[160px] cursor-grab active:cursor-grabbing transition">
+              <div class="px-2 py-1 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-1.5 text-[11px]">
+                <span class="font-medium text-slate-200 truncate flex items-center gap-1 pointer-events-none">
+                  <i data-lucide="grip-vertical" class="w-3 h-3 text-slate-500 shrink-0"></i>
+                  <span class="px-1 py-0.2 rounded bg-slate-800 text-blue-300 font-mono-code text-[10px]">#${idx + 1}</span>
+                  <span class="truncate">${escapeHtml(title)}</span>
+                </span>
+                <div class="flex items-center gap-1 shrink-0">
+                  ${isHls ? `<button type="button" data-tile-rec-btn="${recKey}" data-tile-rec-idx="${idx}" class="tile-rec-btn inline-flex items-center gap-1 px-1.5 py-0.5 rounded ${activeRec ? 'bg-rose-600 text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-300'} font-mono-code text-[10px] transition"><span class="w-1.5 h-1.5 rounded-full ${activeRec ? 'bg-white rec-dot' : 'bg-rose-500'}"></span><span>${activeRec ? 'STOP' : 'REC'}</span></button>` : ''}
+                  ${showFocusBtn ? `<button type="button" data-focus-tile="${idx}" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-blue-600 text-slate-300 hover:text-white font-mono-code text-[10px] transition">1-Up</button>` : ''}
+                  ${showRemoveBtn ? `<button type="button" data-clear-tile="${idx}" class="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-rose-400"><i data-lucide="x" class="w-3 h-3"></i></button>` : ''}
+                </div>
+              </div>
+              <div class="relative flex-1 bg-black min-h-[130px] pointer-events-none">
+                ${
+                  isHls
+                    ? `<video id="${scope}Video_${idx}" class="w-full h-full object-contain bg-black" muted autoplay playsinline></video>`
+                    : `<iframe src="${escapeHtml(toEmbedUrl(slot.url))}" class="w-full h-full" allow="autoplay; fullscreen"></iframe>`
+                }
+              </div>
+            </div>
+          `;
+        }
+
+        const cam = store.sites.find((s) => s.id === slot.cameraId) || store.sites[idx % Math.max(1, store.sites.length)];
+        if (!cam) return '';
+        const hlsUrl = getCameraHlsUrl(cam);
+        const safeImgUrl = enforceHttpsIfNeeded(cam.imageUrl);
+        const imgSrc = safeImgUrl ? `${safeImgUrl}${safeImgUrl.includes('?') ? '&' : '?'}t=${Date.now()}` : '';
+        const hasStream = cam.online && Boolean(hlsUrl);
+
+        return `
+          <div draggable="true" data-tile-idx="${idx}" class="wall-tile ${spanClass} rounded-lg bg-slate-950 border ${
+            isSelected ? 'border-blue-500' : 'border-slate-800'
+          } overflow-hidden flex flex-col min-h-[160px] cursor-grab active:cursor-grabbing transition">
+            <div class="px-2 py-1 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-1.5 text-[11px]">
+              <div class="flex items-center gap-1 min-w-0 pointer-events-none">
+                <i data-lucide="grip-vertical" class="w-3 h-3 text-slate-500 shrink-0"></i>
+                <span class="px-1 py-0.2 rounded bg-slate-800 text-blue-300 font-mono-code text-[10px]">#${idx + 1}</span>
+                <span class="w-1.5 h-1.5 rounded-full shrink-0 ${cam.online ? 'bg-emerald-400' : 'bg-rose-500'}"></span>
+                <span class="font-medium text-slate-100 truncate">${escapeHtml(cam.name)}</span>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                ${cam.online ? `<button type="button" data-tile-rec-btn="${recKey}" data-tile-rec-idx="${idx}" class="tile-rec-btn inline-flex items-center gap-1 px-1.5 py-0.5 rounded ${activeRec ? 'bg-rose-600 text-white' : 'bg-slate-800 hover:bg-slate-700 text-slate-300'} font-mono-code text-[10px] transition"><span class="w-1.5 h-1.5 rounded-full ${activeRec ? 'bg-white rec-dot' : 'bg-rose-500'}"></span><span>${activeRec ? 'STOP' : 'REC'}</span></button>` : ''}
+                ${showFocusBtn ? `<button type="button" data-focus-tile="${idx}" class="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-blue-600 text-slate-300 hover:text-white font-mono-code text-[10px] transition">1-Up</button>` : ''}
+                <a href="${escapeHtml(getPublicDotUrl(cam))}" target="_blank" rel="noopener noreferrer" class="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-blue-300" title="Open Public DOT Stream">
+                  <i data-lucide="external-link" class="w-3 h-3"></i>
+                </a>
+                ${showRemoveBtn ? `<button type="button" data-clear-tile="${idx}" class="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-rose-400"><i data-lucide="x" class="w-3 h-3"></i></button>` : ''}
+              </div>
+            </div>
+
+            <div class="relative flex-1 bg-black flex items-center justify-center overflow-hidden min-h-[130px] pointer-events-none">
+              <video id="${scope}Video_${idx}" style="${hasStream ? '' : 'display:none;'}" class="w-full h-full object-contain bg-black" muted autoplay playsinline></video>
+              <img id="${scope}Img_${idx}" src="${escapeHtml(imgSrc)}" alt="${escapeHtml(cam.name)}" crossorigin="anonymous" style="${(!hasStream && cam.online && imgSrc) ? '' : 'display:none;'}" class="w-full h-full object-contain bg-black" />
+              <div id="${scope}Fallback_${idx}" style="${(hasStream || (cam.online && imgSrc)) ? 'display:none;' : 'display:flex;'}" class="w-full h-full flex-col items-center justify-center p-2 text-center gap-1 bg-slate-950 pointer-events-none">
+                <i data-lucide="${cam.online ? 'camera' : 'video-off'}" class="w-4 h-4 ${cam.online ? 'text-blue-400' : 'text-rose-400'}"></i>
+                <span class="text-[11px] font-medium text-slate-300 line-clamp-1">${escapeHtml(cam.name)}</span>
+                <span class="text-[10px] font-mono-code text-slate-500">${cam.online ? 'SNAPSHOT ONLY' : 'OFFLINE'}</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      function mountWallMediaAndDnD({ container, scope, slots, hlsPool, onSwap, onDropPayload, onTileClick, onFocusTile, onClearTile }) {
+        let draggedIdx = null;
+
+        slots.forEach((slot, idx) => {
+          if (!slot || slot.type === 'empty') return;
+          const vEl = $(`${scope}Video_${idx}`);
+          const imgEl = $(`${scope}Img_${idx}`);
+          const fbEl = $(`${scope}Fallback_${idx}`);
+
+          if (imgEl) {
+            imgEl.addEventListener('error', () => {
+              const rawImgUrl = slot && slot.type === 'dot511'
+                ? (store.sites.find((s) => s.id === slot.cameraId)?.imageUrl || '')
+                : '';
+              const proxyFallback = !imgEl.dataset.triedProxy ? getSnapshotProxyFallbackUrl(rawImgUrl) : '';
+              if (proxyFallback) {
+                imgEl.dataset.triedProxy = '1';
+                imgEl.src = `${proxyFallback}&t=${Date.now()}`;
+                return;
+              }
+              imgEl.style.display = 'none';
+              if (fbEl) fbEl.style.display = 'flex';
+            });
+          }
+
+          if (!vEl) return;
+
+          if (slot.type === 'live247') {
+            playNewsFallbackChain(vEl, hlsPool, `${scope}_${idx}`, 0);
+          } else if (slot.type === 'custom' && /\.m3u8(\?|$)/i.test(slot.url || '')) {
+            attachHlsToVideo(vEl, slot.url, hlsPool, `${scope}_${idx}`);
+          } else if (slot.type === 'dot511') {
+            const cam = store.sites.find((s) => s.id === slot.cameraId) || store.sites[idx % Math.max(1, store.sites.length)];
+            const hlsUrl = cam && cam.online ? getCameraHlsUrl(cam) : '';
+            if (hlsUrl) {
+              attachHlsToVideo(vEl, hlsUrl, hlsPool, `${scope}_${idx}`, () => {
+                vEl.style.display = 'none';
+                if (imgEl && cam.imageUrl) {
+                  imgEl.style.display = 'block';
+                } else if (fbEl) {
+                  fbEl.style.display = 'flex';
+                }
+              });
+            }
+          }
+        });
+
+        container.querySelectorAll('.tile-rec-btn').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const idx = Number(btn.getAttribute('data-tile-rec-idx'));
+            const recKey = btn.getAttribute('data-tile-rec-btn');
+            const slot = slots[idx];
+            const cam = slot && slot.type === 'dot511' ? store.sites.find((s) => s.id === slot.cameraId) : null;
+            const label = cam ? cam.name : `Tile_${idx + 1}`;
+            toggleCameraRecording(recKey, $(`${scope}Video_${idx}`), $(`${scope}Img_${idx}`), label);
+          });
+        });
+
+        if (onFocusTile) {
+          container.querySelectorAll('[data-focus-tile]').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              onFocusTile(Number(btn.getAttribute('data-focus-tile')));
+            });
+          });
+        }
+
+        if (onClearTile) {
+          container.querySelectorAll('[data-clear-tile]').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              onClearTile(Number(btn.getAttribute('data-clear-tile')));
+            });
+          });
+        }
+
+        container.querySelectorAll('.wall-tile').forEach((tile) => {
+          const targetIdx = Number(tile.getAttribute('data-tile-idx'));
+
+          if (onTileClick) {
+            tile.addEventListener('click', (e) => {
+              if (e.target.closest('button') || e.target.closest('a')) return;
+              onTileClick(targetIdx);
+            });
+          }
+
+          tile.addEventListener('dragstart', (e) => {
+            if (e.target.closest('button') || e.target.closest('a')) {
+              e.preventDefault();
+              return;
+            }
+            draggedIdx = targetIdx;
+            tile.classList.add('is-dragging');
+            if (e.dataTransfer) {
+              e.dataTransfer.setData(`application/x-ia511-${scope}-tile`, String(targetIdx));
+              e.dataTransfer.setData('text/plain', `${scope}-tile:${targetIdx}`);
+              e.dataTransfer.effectAllowed = 'move';
+            }
+          });
+
+          tile.addEventListener('dragend', () => {
+            draggedIdx = null;
+            container.querySelectorAll('.wall-tile').forEach((t) => t.classList.remove('is-dragging', 'drag-over'));
+          });
+
+          tile.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = draggedIdx !== null ? 'move' : 'copy';
+            tile.classList.add('drag-over');
+          });
+
+          tile.addEventListener('dragleave', (e) => {
+            if (!tile.contains(e.relatedTarget)) tile.classList.remove('drag-over');
+          });
+
+          tile.addEventListener('drop', (e) => {
+            e.preventDefault();
+            tile.classList.remove('drag-over');
+            const dt = e.dataTransfer;
+            let srcTileStr = dt ? dt.getData(`application/x-ia511-${scope}-tile`) : '';
+            if (!srcTileStr && dt) {
+              const plain = dt.getData('text/plain') || '';
+              if (plain.startsWith(`${scope}-tile:`)) srcTileStr = plain.slice(`${scope}-tile:`.length);
+            }
+            const resolvedSrc = srcTileStr !== '' ? Number(srcTileStr) : draggedIdx;
+            draggedIdx = null;
+
+            if (resolvedSrc !== null && !Number.isNaN(resolvedSrc) && resolvedSrc !== targetIdx) {
+              onSwap(resolvedSrc, targetIdx);
+              return;
+            }
+            if (onDropPayload) onDropPayload(targetIdx, dt);
+          });
+        });
+      }
+
+      // =========================================================================
+      // 10. OVERVIEW 1-UP / 2X2 PLAYER & FULL-SCREEN MULTI-FEED VIDEO WALL
+      // =========================================================================
+      function assignSlot(target, payload) {
+        if (target === 'main') {
+          store.singleSlot = { ...payload };
+        } else if (target.startsWith('tile-')) {
+          const idx = Number(target.split('-')[1]);
+          if (idx >= 0 && idx < 4) store.wallSlots[idx] = { ...payload };
+        }
+      }
+
+      function renderVideoArea() {
+        const singleBtn = $('modeSingleBtn');
+        const wallBtn = $('modeWallBtn');
+        const singleViewport = $('singlePlayerViewport');
+        const wallViewport = $('cameraWallViewport');
+        const customBar = $('customStreamBar');
+        const sourceSel = $('streamSourceSelect');
+        const targetSel = $('targetTileSelect');
+
+        if (singleBtn && wallBtn) {
+          singleBtn.className = store.viewMode === 'single'
+            ? 'px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 text-white transition'
+            : 'px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition';
+          wallBtn.className = store.viewMode === 'wall'
+            ? 'px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600 text-white transition'
+            : 'px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition';
+        }
+
+        if (targetSel) targetSel.value = store.targetTile;
+
+        const activeSlot = store.targetTile === 'main'
+          ? store.singleSlot
+          : store.wallSlots[Number(store.targetTile.split('-')[1])] || store.singleSlot;
+
+        if (sourceSel && activeSlot) {
+          sourceSel.value = activeSlot.type;
+          if (customBar) {
+            const showCustom = activeSlot.type === 'custom';
+            customBar.classList.toggle('hidden', !showCustom);
+            customBar.classList.toggle('flex', showCustom);
+            if (showCustom && $('customStreamInput') && store.customStreamUrl) {
+              $('customStreamInput').value = store.customStreamUrl;
+            }
+          }
+        }
+
+        if (store.viewMode === 'wall') {
+          stopCameraRecording('single');
+          destroySingleHls();
+          if (singleViewport) singleViewport.classList.add('hidden');
+          if (wallViewport) wallViewport.classList.remove('hidden');
+          renderFourTileWall();
+          return;
+        }
+
+        stopAllScopeRecordings('quad');
+        destroyHlsPool(store.wallHls);
+        if (wallViewport) wallViewport.classList.add('hidden');
+        if (singleViewport) singleViewport.classList.remove('hidden');
+
+        const video = $('hlsVideo');
+        const img = $('dotSnapshotImg');
+        const iframe = $('newsIframe');
+        const statusOverlay = $('streamStatusOverlay');
+        const statusMsg = $('streamStatusMsg');
+        const directLink = $('openDirectStreamLink');
+        const titleEl = $('videoPanelTitle');
+        const captionEl = $('streamCaption');
+
+        destroySingleHls();
+        if (img) img.classList.add('hidden');
+        if (iframe) {
+          iframe.classList.add('hidden');
+          iframe.src = 'about:blank';
+        }
+        if (video) video.classList.add('hidden');
+        if (statusOverlay) statusOverlay.classList.add('hidden');
+
+        const slot = store.singleSlot;
+
+        if (slot.type === 'live247') {
+          if (titleEl) titleEl.textContent = NEWS_CHANNELS.live247.label;
+          if (captionEl) captionEl.textContent = 'Streaming 24/7 news feed with automatic failover.';
+          if (directLink) directLink.href = NEWS_CHANNELS.live247.directUrl;
+          if (video) {
+            video.classList.remove('hidden');
+            playNewsFallbackChain(video, store, 'singleHls', store.newsFallbackIdx, () => {
+              if (statusOverlay && statusMsg) {
+                statusMsg.textContent = 'News stream unreachable right now. Try Next Feed or open externally.';
+                statusOverlay.classList.remove('hidden');
+              }
+            });
+          }
+          return;
+        }
+
+        if (slot.type === 'custom') {
+          const url = (slot.url || store.customStreamUrl || '').trim();
+          if (titleEl) titleEl.textContent = 'Custom Stream URL';
+          if (!url) {
+            if (captionEl) captionEl.textContent = 'Enter an .m3u8 HLS URL or embeddable stream URL above.';
+            return;
+          }
+          if (directLink) directLink.href = url;
+          if (captionEl) captionEl.textContent = `Custom stream: ${url}`;
+          if (/\.m3u8(\?|$)/i.test(url)) {
+            if (video) {
+              video.classList.remove('hidden');
+              attachHlsToVideo(video, url, store, 'singleHls', () => {
+                if (statusOverlay && statusMsg) {
+                  statusMsg.textContent = 'Unable to load custom HLS stream.';
+                  statusOverlay.classList.remove('hidden');
+                }
+              });
+            }
+          } else if (iframe) {
+            iframe.classList.remove('hidden');
+            iframe.src = toEmbedUrl(url);
+          }
+          return;
+        }
+
+        const cam = store.sites.find((s) => s.id === slot.cameraId) || store.sites[0];
+        if (!cam) return;
+        const hlsUrl = getCameraHlsUrl(cam);
+        if (titleEl) titleEl.textContent = cam.name;
+        if (directLink) directLink.href = getPublicDotUrl(cam);
+        if (captionEl) captionEl.textContent = `${cam.city} · ${cam.route}${cam.mm ? ' MM ' + cam.mm : ''} (${cam.id})`;
+
+        const showSnapshotOrOffline = () => {
+          if (video) video.classList.add('hidden');
+          const safeImgUrl = enforceHttpsIfNeeded(cam.imageUrl);
+          if (cam.online && safeImgUrl && img) {
+            img.dataset.triedProxy = '';
+            img.onerror = () => {
+              const proxyFallback = !img.dataset.triedProxy ? getSnapshotProxyFallbackUrl(cam.imageUrl) : '';
+              if (proxyFallback) {
+                img.dataset.triedProxy = '1';
+                img.src = `${proxyFallback}&t=${Date.now()}`;
+                return;
+              }
+              img.classList.add('hidden');
+              if (statusOverlay && statusMsg) {
+                statusMsg.innerHTML = `<strong class="text-white block mb-1">${escapeHtml(cam.name)}</strong>Feed unreachable in browser. Open public DOT page below.`;
+                statusOverlay.classList.remove('hidden');
+              }
+            };
+            img.src = `${safeImgUrl}${safeImgUrl.includes('?') ? '&' : '?'}t=${Date.now()}`;
+            img.classList.remove('hidden');
+          } else {
+            if (statusOverlay && statusMsg) {
+              statusMsg.innerHTML = `<strong class="text-white block mb-1">${escapeHtml(cam.name)}</strong>${
+                cam.online
+                  ? 'Direct HLS playback unavailable in browser. Launch public DOT feed below.'
+                  : 'Camera site is reporting OFFLINE.'
+              }`;
+              statusOverlay.classList.remove('hidden');
+            }
+          }
+        };
+
+        if (cam.online && hlsUrl && video) {
+          video.classList.remove('hidden');
+          attachHlsToVideo(video, hlsUrl, store, 'singleHls', showSnapshotOrOffline);
+        } else {
+          showSnapshotOrOffline();
+        }
+      }
+
+      function renderFourTileWall() {
+        const wall = $('cameraWallViewport');
+        if (!wall) return;
+        stopAllScopeRecordings('quad');
+        destroyHlsPool(store.wallHls);
+
+        if ($('videoPanelTitle')) $('videoPanelTitle').textContent = '2×2 Quad Camera Wall';
+        if ($('streamCaption')) $('streamCaption').textContent = 'Drag tiles to swap feeds or drop cameras from the directory.';
+
+        wall.innerHTML = store.wallSlots
+          .map((slot, idx) =>
+            renderWallTileMarkup({
+              scope: 'quad',
+              idx,
+              slot,
+              spanClass: '',
+              isSelected: false,
+              showFocusBtn: true,
+              showRemoveBtn: false
+            })
+          )
+          .join('');
+
+        mountWallMediaAndDnD({
+          container: wall,
+          scope: 'quad',
+          slots: store.wallSlots,
+          hlsPool: store.wallHls,
+          onSwap: (a, b) => {
+            const tmp = store.wallSlots[a];
+            store.wallSlots[a] = store.wallSlots[b];
+            store.wallSlots[b] = tmp;
+            renderFourTileWall();
+          },
+          onDropPayload: (targetIdx, dt) => {
+            const camId = dt ? (dt.getData('application/x-ia511-cam') || dt.getData('text/plain')) : '';
+            if (camId) {
+              store.wallSlots[targetIdx] = { type: 'dot511', cameraId: camId };
+              renderFourTileWall();
+            }
+          },
+          onFocusTile: (idx) => {
+            store.singleSlot = { ...store.wallSlots[idx] };
+            store.viewMode = 'single';
+            store.targetTile = 'main';
+            renderVideoArea();
+          }
+        });
+
+        refreshIcons();
+      }
+
+      function autoFillWallFeeds() {
+        const onlineCams = store.sites.filter((s) => s.online);
+        const pool = onlineCams.length > 0 ? onlineCams : store.sites;
+        if (pool.length === 0) return;
+        for (let i = 0; i < store.wallFeedCount; i++) {
+          const cam = pool[i % pool.length];
+          store.multiWallSlots[i] = { type: 'dot511', cameraId: cam.id };
+        }
+        renderMultiFeedWallGrid();
+      }
+
+      function syncWallLayoutDropdown() {
+        const countSel = $('wallCountSelect');
+        const layoutSel = $('wallLayoutSelect');
+        const activeTileSel = $('wallActiveTileSelect');
+        if (countSel) countSel.value = String(store.wallFeedCount);
+
+        const layouts = WALL_LAYOUTS[store.wallFeedCount] || WALL_LAYOUTS[4];
+        if (!layouts.some((l) => l.id === store.wallLayoutId)) {
+          store.wallLayoutId = layouts[0].id;
+        }
+        if (layoutSel) {
+          layoutSel.innerHTML = layouts
+            .map((l) => `<option value="${escapeHtml(l.id)}">${escapeHtml(l.label)}</option>`)
+            .join('');
+          layoutSel.value = store.wallLayoutId;
+        }
+
+        if (store.wallSelectedTile >= store.wallFeedCount) {
+          store.wallSelectedTile = 0;
+        }
+        if (activeTileSel) {
+          activeTileSel.innerHTML = Array.from({ length: store.wallFeedCount }, (_, i) => {
+            const slot = store.multiWallSlots[i];
+            const cam = slot && slot.type === 'dot511' ? store.sites.find((s) => s.id === slot.cameraId) : null;
+            const suffix = cam ? ` · ${cam.id}` : (slot && slot.type === 'live247' ? ' · News' : '');
+            return `<option value="${i}">Target: Tile #${i + 1}${escapeHtml(suffix)}</option>`;
+          }).join('');
+          activeTileSel.value = String(store.wallSelectedTile);
+        }
+      }
+
+      function renderMultiFeedWallGrid() {
+        const container = $('multiWallGridContainer');
+        if (!container) return;
+
+        stopAllScopeRecordings('mwall');
+        destroyHlsPool(store.multiWallHls);
+
+        const layouts = WALL_LAYOUTS[store.wallFeedCount] || WALL_LAYOUTS[4];
+        const layout = layouts.find((l) => l.id === store.wallLayoutId) || layouts[0];
+
+        container.style.gridTemplateColumns = `repeat(${layout.cols}, minmax(0, 1fr))`;
+        container.style.gridTemplateRows = `repeat(${layout.rows}, minmax(175px, 1fr))`;
+
+        const activeSlots = store.multiWallSlots.slice(0, store.wallFeedCount);
+        container.innerHTML = activeSlots
+          .map((slot, idx) =>
+            renderWallTileMarkup({
+              scope: 'mwall',
+              idx,
+              slot,
+              spanClass: (layout.spans && layout.spans[idx]) || '',
+              isSelected: store.wallSelectedTile === idx,
+              showFocusBtn: false,
+              showRemoveBtn: Boolean(slot && slot.type !== 'empty')
+            })
+          )
+          .join('');
+
+        mountWallMediaAndDnD({
+          container,
+          scope: 'mwall',
+          slots: activeSlots,
+          hlsPool: store.multiWallHls,
+          onSwap: (a, b) => {
+            const tmp = store.multiWallSlots[a];
+            store.multiWallSlots[a] = store.multiWallSlots[b];
+            store.multiWallSlots[b] = tmp;
+            renderMultiFeedWallGrid();
+            syncWallLayoutDropdown();
+          },
+          onDropPayload: (targetIdx, dt) => {
+            if (!dt) return;
+            const newsTag = dt.getData('application/x-ia511-news');
+            const camId = dt.getData('application/x-ia511-cam') || dt.getData('text/plain');
+            if (newsTag === 'live247' || camId === 'live247') {
+              store.multiWallSlots[targetIdx] = { type: 'live247' };
+            } else if (camId) {
+              store.multiWallSlots[targetIdx] = { type: 'dot511', cameraId: camId };
+            }
+            store.wallSelectedTile = targetIdx;
+            renderMultiFeedWallGrid();
+            syncWallLayoutDropdown();
+          },
+          onTileClick: (idx) => {
+            store.wallSelectedTile = idx;
+            syncWallLayoutDropdown();
+            container.querySelectorAll('.wall-tile').forEach((t, tIdx) => {
+              t.classList.toggle('border-blue-500', tIdx === idx);
+              t.classList.toggle('border-slate-800', tIdx !== idx);
+            });
+          },
+          onClearTile: (idx) => {
+            stopCameraRecording(`mwall_${idx}`);
+            store.multiWallSlots[idx] = { type: 'empty' };
+            renderMultiFeedWallGrid();
+            syncWallLayoutDropdown();
+          }
+        });
+
+        refreshIcons();
+      }
+
+      function buildCategoryGroups() {
+        const q = store.wallDrawerSearch.trim().toLowerCase();
+        const matchingSites = store.sites.filter((cam) => matchesSearch(cam, q));
+
+        const groups = [
+          {
+            id: 'offline',
+            title: 'Offline / Down Cameras',
+            badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+            cams: matchingSites.filter((s) => !s.online)
+          },
+          ...REGIONS.map((r) => ({
+            id: r.id,
+            title: r.title,
+            badgeClass: 'bg-slate-800 text-blue-300 border-slate-700',
+            cams: matchingSites.filter((s) => {
+              if (r.id === 'wrong-way') return isWrongWaySite(s);
+              if (r.id === 'rwis') return isRwisSite(s);
+              return s.metroId === r.id;
+            })
+          }))
+        ];
+
+        const majorRoutes = ['I-80', 'I-35', 'I-29', 'I-380', 'I-235', 'I-74', 'US-20', 'US-30'];
+        for (const rt of majorRoutes) {
+          const routeCams = matchingSites.filter((s) => String(s.route || '').toUpperCase().includes(rt));
+          if (routeCams.length > 0) {
+            groups.push({
+              id: `route-${rt}`,
+              title: `${rt} Corridor`,
+              badgeClass: 'bg-slate-900 text-slate-300 border-slate-700',
+              cams: routeCams
+            });
+          }
+        }
+
+        return groups.filter((g) => g.cams.length > 0 || g.id === 'offline');
+      }
+
+      function renderWallDrawerCategories() {
+        const wrap = $('wallCategoryAccordions');
+        if (!wrap) return;
+
+        const groups = buildCategoryGroups();
+        const forceOpen = store.wallDrawerSearch.trim().length > 0;
+
+        wrap.innerHTML = groups
+          .map((grp) => {
+            const isOpen = forceOpen || Boolean(store.wallExpandedGroups[grp.id]);
+            const sortedCams = [...grp.cams].sort((a, b) =>
+              a.online === b.online ? a.name.localeCompare(b.name) : a.online ? 1 : -1
+            );
+
+            return `
+              <div class="rounded-lg bg-slate-950 border border-slate-800 overflow-hidden">
+                <button type="button" data-toggle-group="${escapeHtml(grp.id)}" class="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left hover:bg-slate-900/80 transition">
+                  <span class="text-xs font-semibold text-slate-200 truncate flex items-center gap-1.5">
+                    <i data-lucide="${isOpen ? 'chevron-down' : 'chevron-right'}" class="w-3.5 h-3.5 text-slate-400 shrink-0"></i>
+                    <span class="truncate">${escapeHtml(grp.title)}</span>
+                  </span>
+                  <span class="px-1.5 py-0.2 rounded text-[10px] font-mono-code font-semibold border ${grp.badgeClass} shrink-0">${sortedCams.length}</span>
+                </button>
+                ${
+                  isOpen
+                    ? `<div class="border-t border-slate-800/80 divide-y divide-slate-800/50 max-h-56 overflow-y-auto custom-scroll">
+                        ${
+                          sortedCams.length === 0
+                            ? `<div class="px-3 py-2 text-[11px] text-slate-500">No cameras in this group</div>`
+                            : sortedCams
+                                .map(
+                                  (cam) => `
+                                  <div draggable="true" data-wall-cam="${escapeHtml(cam.id)}" class="wall-drawer-cam px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-slate-900 cursor-grab active:cursor-grabbing">
+                                    <div class="min-w-0 flex-1 flex items-center gap-1.5">
+                                      <i data-lucide="grip-vertical" class="w-3 h-3 text-slate-600 shrink-0"></i>
+                                      <span class="w-1.5 h-1.5 rounded-full shrink-0 ${cam.online ? 'bg-emerald-400' : 'bg-rose-500'}"></span>
+                                      <span class="text-[11px] text-slate-200 truncate">${escapeHtml(cam.name)}</span>
+                                    </div>
+                                    <button type="button" data-assign-wall-cam="${escapeHtml(cam.id)}" class="px-1.5 py-0.5 rounded text-[10px] font-mono-code bg-blue-600/15 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/30 transition shrink-0">
+                                      +#${store.wallSelectedTile + 1}
+                                    </button>
+                                  </div>
+                                `
+                                )
+                                .join('')
+                        }
+                      </div>`
+                    : ''
+                }
+              </div>
+            `;
+          })
+          .join('');
+
+        wrap.querySelectorAll('[data-toggle-group]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const gid = btn.getAttribute('data-toggle-group');
+            store.wallExpandedGroups[gid] = !store.wallExpandedGroups[gid];
+            renderWallDrawerCategories();
+            refreshIcons();
+          });
+        });
+
+        wrap.querySelectorAll('.wall-drawer-cam').forEach((row) => {
+          row.addEventListener('dragstart', (e) => {
+            const camId = row.getAttribute('data-wall-cam');
+            if (!camId || !e.dataTransfer) return;
+            e.dataTransfer.setData('application/x-ia511-cam', camId);
+            e.dataTransfer.setData('text/plain', camId);
+            e.dataTransfer.effectAllowed = 'copy';
+          });
+        });
+
+        wrap.querySelectorAll('[data-assign-wall-cam]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const camId = btn.getAttribute('data-assign-wall-cam');
+            if (!camId) return;
+            store.multiWallSlots[store.wallSelectedTile] = { type: 'dot511', cameraId: camId };
+            renderMultiFeedWallGrid();
+            syncWallLayoutDropdown();
+            refreshIcons();
+          });
+        });
+
+        refreshIcons();
+      }
+
+      function renderCameraWallPage() {
+        const mainView = $('mainDashboardView');
+        const detailView = $('metroDetailView');
+        const wallPage = $('cameraWallPageView');
+        const drawer = $('wallCameraDrawer');
+        const toggleIcon = $('toggleWallSidebarIcon');
+        const toggleText = $('toggleWallSidebarText');
+        if (!wallPage) return;
+
+        if (!store.wallViewActive) {
+          stopAllScopeRecordings('mwall');
+          destroyHlsPool(store.multiWallHls);
+          wallPage.classList.add('hidden');
+          renderMetroDetailPage();
+          return;
+        }
+
+        if (mainView) mainView.classList.add('hidden');
+        if (detailView) detailView.classList.add('hidden');
+        wallPage.classList.remove('hidden');
+
+        if (drawer) drawer.classList.toggle('hidden', !store.wallSidebarOpen);
+        if (toggleIcon) toggleIcon.setAttribute('data-lucide', store.wallSidebarOpen ? 'panel-right-close' : 'panel-right-open');
+        if (toggleText) toggleText.textContent = store.wallSidebarOpen ? 'Hide List' : 'Show List';
+
+        syncWallLayoutDropdown();
+        renderMultiFeedWallGrid();
+        renderWallDrawerCategories();
+        refreshIcons();
+      }
+
+      function renderAll() {
+        renderKpiStrip();
+        renderMetroCards();
+        renderIowaMap();
+        renderDirectoryList();
+        renderVideoArea();
+        if (store.wallViewActive) {
+          renderCameraWallPage();
+        } else {
+          renderMetroDetailPage();
+        }
+        refreshIcons();
+      }
+
+      // =========================================================================
+      // 11. EVENT BINDINGS & APPLICATION BOOTSTRAP
+      // =========================================================================
+      function bindEvents() {
+        $('probeAllBtn')?.addEventListener('click', probeAllCameras);
+
+        [
+          ['kpiTotalCard', 'all-cameras'],
+          ['kpiOnlineCard', 'online-cameras'],
+          ['kpiOfflineCard', 'offline-cameras'],
+          ['kpiRwisCard', 'rwis']
+        ].forEach(([id, viewId]) => {
+          const el = $(id);
+          if (!el) return;
+          el.addEventListener('click', () => openMetroDetailPage(viewId));
+          el.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              openMetroDetailPage(viewId);
+            }
+          });
+        });
+        $('backToOverviewBtn')?.addEventListener('click', closeMetroDetailPage);
+
+        $('detailSearchInput')?.addEventListener('input', (e) => {
+          store.detailSearchQuery = e.target.value;
+          renderMetroDetailPage();
+          refreshIcons();
+        });
+
+        document.querySelectorAll('.map-filter-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            store.mapFilter = btn.getAttribute('data-map-filter') || 'all';
+            renderIowaMap();
+          });
+        });
+
+        document.querySelectorAll('.status-filter-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            store.statusFilter = btn.getAttribute('data-status-filter') || 'all';
+            renderDirectoryList();
+            refreshIcons();
+          });
+        });
+
+        $('cameraSearchInput')?.addEventListener('input', (e) => {
+          store.searchQuery = e.target.value;
+          renderDirectoryList();
+          refreshIcons();
+        });
+
+        $('routeFilterSelect')?.addEventListener('change', (e) => {
+          store.routeFilter = e.target.value;
+          renderDirectoryList();
+          refreshIcons();
+        });
+
+        $('clearFiltersBtn')?.addEventListener('click', () => {
+          store.metroFilter = 'all';
+          store.statusFilter = 'all';
+          store.routeFilter = 'all';
+          store.searchQuery = '';
+          if ($('cameraSearchInput')) $('cameraSearchInput').value = '';
+          if ($('routeFilterSelect')) $('routeFilterSelect').value = 'all';
+          renderAll();
+        });
+
+        $('modeSingleBtn')?.addEventListener('click', () => {
+          store.viewMode = 'single';
+          renderVideoArea();
+        });
+
+        $('modeWallBtn')?.addEventListener('click', () => {
+          store.viewMode = 'wall';
+          renderVideoArea();
+        });
+
+        $('targetTileSelect')?.addEventListener('change', (e) => {
+          store.targetTile = e.target.value;
+          if (store.targetTile !== 'main') store.viewMode = 'wall';
+          renderDirectoryList();
+          renderVideoArea();
+          refreshIcons();
+        });
+
+        $('streamSourceSelect')?.addEventListener('change', (e) => {
+          const val = e.target.value;
+          const target = $('targetTileSelect')?.value || store.targetTile || 'main';
+          const currentSlot = target === 'main'
+            ? store.singleSlot
+            : store.wallSlots[Number(target.split('-')[1])] || store.singleSlot;
+          if (val === 'live247') {
+            assignSlot(target, { type: 'live247' });
+          } else if (val === 'custom') {
+            assignSlot(target, { type: 'custom', url: store.customStreamUrl });
+          } else {
+            const keepCamId = currentSlot && currentSlot.type === 'dot511' ? currentSlot.cameraId : null;
+            const firstCam = store.sites[0];
+            assignSlot(target, { type: 'dot511', cameraId: keepCamId || (firstCam ? firstCam.id : 'DMTV001') });
+          }
+          renderVideoArea();
+        });
+
+        $('saveCustomStreamBtn')?.addEventListener('click', () => {
+          const url = $('customStreamInput')?.value.trim();
+          if (!url) return;
+          store.customStreamUrl = url;
+          const target = $('targetTileSelect')?.value || store.targetTile || 'main';
+          assignSlot(target, { type: 'custom', url });
+          renderVideoArea();
+        });
+
+        $('retryStreamBtn')?.addEventListener('click', () => {
+          store.newsFallbackIdx = (store.newsFallbackIdx + 1) % NEWS_CHANNELS.live247.streams.length;
+          renderVideoArea();
+        });
+
+        $('refreshFeedMediaBtn')?.addEventListener('click', renderVideoArea);
+
+        $('singleRecordBtn')?.addEventListener('click', () => {
+          const cam = store.singleSlot.type === 'dot511'
+            ? store.sites.find((s) => s.id === store.singleSlot.cameraId)
+            : null;
+          const label = cam ? cam.name : ($('videoPanelTitle')?.textContent || 'ia511_stream');
+          toggleCameraRecording('single', $('hlsVideo'), $('dotSnapshotImg'), label);
+        });
+
+        const singleViewport = $('singlePlayerViewport');
+        if (singleViewport) {
+          singleViewport.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            singleViewport.classList.add('ring-2', 'ring-blue-500');
+          });
+          singleViewport.addEventListener('dragleave', () => {
+            singleViewport.classList.remove('ring-2', 'ring-blue-500');
+          });
+          singleViewport.addEventListener('drop', (e) => {
+            e.preventDefault();
+            singleViewport.classList.remove('ring-2', 'ring-blue-500');
+            const camId = e.dataTransfer ? (e.dataTransfer.getData('application/x-ia511-cam') || e.dataTransfer.getData('text/plain')) : '';
+            if (camId) {
+              store.singleSlot = { type: 'dot511', cameraId: camId };
+              store.viewMode = 'single';
+              store.targetTile = 'main';
+              renderVideoArea();
+            }
+          });
+        }
+
+        $('openWallViewBtn')?.addEventListener('click', () => {
+          store.wallViewActive = true;
+          store.activeDetailMetroId = null;
+          if (store.multiWallSlots.every((s) => s.type === 'empty')) {
+            autoFillWallFeeds();
+          }
+          renderCameraWallPage();
+        });
+
+        $('backFromWallBtn')?.addEventListener('click', () => {
+          store.wallViewActive = false;
+          renderAll();
+        });
+
+        $('wallCountSelect')?.addEventListener('change', (e) => {
+          store.wallFeedCount = Number(e.target.value) || 4;
+          syncWallLayoutDropdown();
+          renderMultiFeedWallGrid();
+        });
+
+        $('wallLayoutSelect')?.addEventListener('change', (e) => {
+          store.wallLayoutId = e.target.value;
+          renderMultiFeedWallGrid();
+        });
+
+        $('wallActiveTileSelect')?.addEventListener('change', (e) => {
+          store.wallSelectedTile = Number(e.target.value) || 0;
+          renderMultiFeedWallGrid();
+          renderWallDrawerCategories();
+        });
+
+        $('wallAutoFillBtn')?.addEventListener('click', autoFillWallFeeds);
+
+        $('toggleWallSidebarBtn')?.addEventListener('click', () => {
+          store.wallSidebarOpen = !store.wallSidebarOpen;
+          renderCameraWallPage();
+        });
+
+        $('wallDrawerSearchInput')?.addEventListener('input', (e) => {
+          store.wallDrawerSearch = e.target.value;
+          renderWallDrawerCategories();
+        });
+
+        $('wallAssignNewsBtn')?.addEventListener('click', () => {
+          store.multiWallSlots[store.wallSelectedTile] = { type: 'live247' };
+          renderMultiFeedWallGrid();
+          syncWallLayoutDropdown();
+        });
+
+        const newsPill = document.querySelector('[data-wall-drag-news]');
+        if (newsPill) {
+          newsPill.addEventListener('dragstart', (e) => {
+            if (!e.dataTransfer) return;
+            e.dataTransfer.setData('application/x-ia511-news', 'live247');
+            e.dataTransfer.setData('text/plain', 'live247');
+            e.dataTransfer.effectAllowed = 'copy';
+          });
+        }
+      }
+
+      const initialCache = loadCachedInventory();
+      if (initialCache) {
+        store.sites = initialCache.sites;
+        store.usingFallback = true;
+      } else {
+        store.sites = BASELINE_CAMERAS.map((c, idx) => {
+          const base = REGION_FALLBACK_COORDS[c.metroId] || [-93.625, 41.587];
+          const angle = idx * 2.39996;
+          const radius = 0.035 + (idx % 5) * 0.018;
+          return {
+            ...c,
+            lon: Number((base[0] + Math.cos(angle) * radius * 1.25).toFixed(4)),
+            lat: Number((base[1] + Math.sin(angle) * radius).toFixed(4))
+          };
+        });
+      }
+
+      bindEvents();
+      setupMapInteractions();
+      updateClock();
+      setInterval(updateClock, 1000);
+
+      setInterval(() => {
+        if (document.hidden) return;
+        const ts = Date.now();
+        const singleImg = $('dotSnapshotImg');
+        if (singleImg && !singleImg.classList.contains('hidden') && singleImg.src) {
+          singleImg.src = singleImg.src.replace(/([?&])t=\d+/, `$1t=${ts}`);
+        }
+        document.querySelectorAll('img[id^="quadImg_"], img[id^="mwallImg_"]').forEach((img) => {
+          if (img.style.display !== 'none' && img.src) {
+            img.src = img.src.replace(/([?&])t=\d+/, `$1t=${ts}`);
+          }
+        });
+      }, 15000);
+
+      window.addEventListener('beforeunload', () => {
+        stopAllScopeRecordings('single');
+        stopAllScopeRecordings('quad');
+        stopAllScopeRecordings('mwall');
+        destroySingleHls();
+        destroyHlsPool(store.wallHls);
+        destroyHlsPool(store.multiWallHls);
+      });
+
+      populateRouteDropdown();
+      renderAll();
+      probeAllCameras();
+      setInterval(probeAllCameras, 30 * 60 * 1000);
+    })();
+  </script>
+</body>
+</html>
