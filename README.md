@@ -31,6 +31,3 @@ A. Not every Iowa DOT site has a public .m3u8 HLS video stream enabled. Some sit
 Q. Camera location is not exactly where Google Maps puts the pin, why?
 
 A. Location coordinates come directly from the public Iowa DOT ArcGIS feed. Sometimes the coordinates point to the roadside ITS cabinet or nearest milepost rather than the exact pole where the camera is mounted.
-
-
-A. Technicians can use it to capture intermittent video dropouts, glare, or weather/snow buildup on a lens over time. The public or researchers can use it to document road conditions during winter storms, check construction bottlenecks, or review traffic flow along a corridor.
