@@ -532,8 +532,8 @@
       // 1. CONFIGURATION & STATIC DATASETS
       // =========================================================================
       const ARCGIS_ENDPOINTS = [
-        'https://opendata.arcgis.com/api/v3/datasets/c4063f200a7b4da5826e2ac86c677cf5_0',
         'https://services.arcgis.com/8lRhdTsQyJpO52F1/arcgis/rest/services/Traffic_Cameras_View/FeatureServer/0',
+        'https://opendata.arcgis.com/api/v3/datasets/c4063f200a7b4da5826e2ac86c677cf5_0',
         'https://services.arcgis.com/8lRhdTsQyJpO52F1/arcgis/rest/services/511_IA_Traffic_Cameras_View/FeatureServer/0'
       ];
       const CACHE_STORAGE_KEY = 'ia511_cam_inventory_v1';
@@ -1157,11 +1157,56 @@
         if (scanIcon) scanIcon.classList.add('animate-spin');
         if (scanText) scanText.textContent = 'Scanning…';
         if (progWrap) progWrap.classList.remove('hidden');
-        if (progText) progText.textContent = 'Discovering Iowa DOT camera service…';
+        if (progText) progText.textContent = 'Fetching Iowa DOT camera inventory…';
         if (progBar) progBar.style.width = '5%';
+
+        let lastErrorMsg = '';
 
         try {
           const features = await resolveArcGisFeatures();
+
+          // Render statewide camera inventory immediately so streams work before probing finishes
+          const initialSiteMap = new Map();
+          for (const f of features) {
+            const attrs = f.attributes || {};
+            const geom = f.geometry || {};
+            const metroId = classifyIowaMetro(attrs, geom);
+            const city = inferCityName(attrs, metroId);
+            const siteInfo = getCameraSiteInfo(attrs);
+            const imageUrl = enforceHttpsIfNeeded(pickField(attrs, 'imageUrl'));
+            const videoUrl = enforceHttpsIfNeeded(pickField(attrs, 'videoUrl'));
+            const statusRaw = String(pickField(attrs, 'status') || '').toLowerCase();
+            const explicitlyDown = ['offline', 'down', 'inactive', 'false', '0'].includes(statusRaw);
+            const mmRaw = pickField(attrs, 'mm');
+            const mmStr = mmRaw !== undefined && mmRaw !== null && mmRaw !== '' && !Number.isNaN(Number(mmRaw))
+              ? Number(mmRaw).toFixed(1)
+              : '';
+            const routeStr = String(pickField(attrs, 'route') || '').trim() || 'Iowa DOT';
+            const { lon: rawLon, lat: rawLat } = normalizeLonLat(geom, attrs);
+
+            if (!initialSiteMap.has(siteInfo.key)) {
+              const camId = String(pickField(attrs, 'id') || siteInfo.key);
+              initialSiteMap.set(siteInfo.key, {
+                id: camId,
+                name: siteInfo.label,
+                city,
+                route: routeStr,
+                mm: mmStr,
+                metroId,
+                lon: rawLon,
+                lat: rawLat,
+                isWrongWay: isWrongWaySite({ Desc_: siteInfo.label, device_id: camId }),
+                online: !explicitlyDown && Boolean(imageUrl || videoUrl),
+                imageUrl,
+                videoUrl
+              });
+            }
+          }
+
+          store.sites = Array.from(initialSiteMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+          store.usingFallback = false;
+          populateRouteDropdown();
+          renderAll();
 
           const pingImageUrl = (srcUrl) =>
             new Promise((resolve) => {
@@ -1196,7 +1241,7 @@
           };
 
           const siteMap = new Map();
-          const batchSize = 25;
+          const batchSize = 15;
 
           for (let i = 0; i < features.length; i += batchSize) {
             const batch = features.slice(i, i + batchSize);
@@ -1269,6 +1314,8 @@
           store.lastScan = new Date();
           saveCachedInventory(store.sites);
         } catch (err) {
+          lastErrorMsg = err && err.message ? err.message : 'Network error';
+          console.error('Iowa 511 ArcGIS fetch failed:', err);
           const cached = loadCachedInventory();
           if (cached && (!store.sites.length || store.usingFallback)) {
             store.sites = cached.sites;
@@ -1301,11 +1348,13 @@
           }
 
           if ($('lastScanLabel') && store.lastScan) {
-            $('lastScanLabel').textContent = 'Scanned ' + store.lastScan.toLocaleTimeString('en-US', {
-              timeZone: 'America/Chicago',
-              hour: 'numeric',
-              minute: '2-digit'
-            }) + ' CT';
+            $('lastScanLabel').textContent = lastErrorMsg
+              ? `API Error: ${lastErrorMsg}`
+              : 'Scanned ' + store.lastScan.toLocaleTimeString('en-US', {
+                  timeZone: 'America/Chicago',
+                  hour: 'numeric',
+                  minute: '2-digit'
+                }) + ' CT';
           }
 
           populateRouteDropdown();
